@@ -13,10 +13,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from mesa import config, providers, store
+from mesa import caminhos, config, providers, store
 
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
-_PATH_RE = re.compile(r"[A-Za-z]:[\\/][^\s\"'<>|*?`]+\.[A-Za-z0-9]{1,6}")
 _PATCH_RE = re.compile(r"\*\*\* (?:Add|Update) File: ([^\r\n]+)")
 _WRITE_TOOLS = {"write", "edit", "multiedit", "notebookedit"}
 MAX_ITENS = 60
@@ -135,7 +134,7 @@ def montar(output: dict[str, Any], since: float = 0.0, until: float | None = Non
                 arquivos.append(passo["alvo"])
         imagens = imagens_thread(session, since, until)
     corpo = str(output.get("text") or "")
-    for path in _PATH_RE.findall(corpo):
+    for path in caminhos.achar(corpo):
         if Path(path).suffix.lower() in IMAGE_EXT:
             imagens.append(path)
         else:

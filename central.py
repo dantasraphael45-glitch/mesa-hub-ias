@@ -12,7 +12,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from mesa.config import load_dotenv  # noqa: E402
-from mesa import ops, providers, store  # noqa: E402
+from mesa import ops, providers, reserva, store  # noqa: E402
 from mesa.server import serve  # noqa: E402
 
 
@@ -99,6 +99,10 @@ def main(argv: list[str] | None = None) -> int:
     serve_cmd.add_argument("--port", type=int, default=8787)
 
     args = parser.parse_args(argv)
+    try:
+        reserva.ler_config()  # instalação nova ou antiga: decidido antes do primeiro pedido entrar no histórico
+    except Exception:  # noqa: BLE001 - sem ler, o pedido usa a permissão segura
+        pass
     try:
         if args.cmd == "status":
             payload = providers.status()

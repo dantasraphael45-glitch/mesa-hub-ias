@@ -9,12 +9,11 @@ Depois um modelo barato (Haiku, só texto) escreve o resumo. Se ele falhar, sai 
 
 from __future__ import annotations
 
-import re
 import threading
 from datetime import datetime, timezone
 from typing import Any
 
-from mesa import inventario, procs, providers, store
+from mesa import caminhos, inventario, procs, providers, store
 
 MODEL = "claude-haiku-5-5"
 TIMEOUT_S = 60
@@ -30,7 +29,6 @@ SYSTEM = (
     "**Arquivos:** caminhos completos criados ou alterados (ou \"nenhum\")"
 )
 
-_PATH_RE = re.compile(r"[A-Za-z]:[\\/][^\s\"'<>|*?]+\.[A-Za-z0-9]{1,6}")
 _WRITE_TOOLS = {"write", "edit", "multiedit", "notebookedit", "arquivo"}
 
 
@@ -82,7 +80,7 @@ def coletar(job: dict[str, Any], live: list[dict] | None = None, since: float = 
         arquivos.extend(inv.get("imagens") or [])
         for image in output.get("images") or []:
             arquivos.append(str(image))
-        arquivos.extend(_PATH_RE.findall(str(output.get("text") or "")))
+        arquivos.extend(caminhos.achar(str(output.get("text") or "")))
 
     for item in live or []:
         sid = str(item.get("session_id") or "")
@@ -119,7 +117,7 @@ def _passos_texto(quem: str, passos: list[dict], arquivos: list[str], ferramenta
             ferramentas.append(f"{passo.get('nome')} {alvo}".strip())
             if (passo["tipo"] == "arquivo" or str(passo.get("nome") or "").lower() in _WRITE_TOOLS) and alvo:
                 arquivos.append(alvo)
-            arquivos.extend(_PATH_RE.findall(alvo))
+            arquivos.extend(caminhos.achar(alvo))
     return f"Passos de {quem}:\n" + "\n".join(linhas)
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextvars
+import functools
 import json
 import os
 import re
@@ -12,12 +13,13 @@ import time
 import uuid
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Iterator
 
-from mesa import config, procs
+from mesa import config, limites, permissao, procs
 from mesa.config import (
     ANTHROPIC_ALIASES,
     DEFAULT_ANTHROPIC_MODEL,
@@ -34,6 +36,15 @@ SYSTEM_DEFAULT = (
     "Você está na Mesa, no computador da pessoa. "
     "Pode usar ferramentas, arquivos, comandos, plugins, conectores e geração de imagem. "
     "Responda em português, salvo se pedirem outro idioma, e entregue o trabalho feito."
+)
+SYSTEM_SEGURO = (
+    "Você está na Mesa, no computador da pessoa. "
+    "Responda em português, salvo se pedirem outro idioma, e entregue o trabalho feito."
+)
+NOTA_SEGURA = (
+    "Modo seguro: você só pode ler e editar arquivos dentro da pasta de trabalho (o diretório atual) e ler os anexos "
+    "do pedido. Não há comandos, internet nem conectores. Se o pedido precisar disso, faça o que der e diga com clareza, "
+    "em português, o que não pôde fazer e por quê."
 )
 REPLY_ONLY_SYSTEM = "Continue a conversa em português. Responda direto, só com o texto. Não use ferramentas."
 CANCELLED = "Cancelado."
@@ -94,6 +105,10 @@ class Reply:
     limite: dict | None = None
     # Esta resposta veio de uma IA de reserva: {"provider", "libera_em", "repasse", "erro"} de quem parou.
     assumiu_de: dict | None = None
+    # Modo do Claude neste pedido de trabalho ("livre"/"segura"); None quando não se aplica (Codex, Grok, API, só texto).
+    permissao: str | None = None
+    # O que o modo seguro barrou: [{"ferramenta", "alvo"}]. O aviso em português já vai no texto ou no erro.
+    negado: list[dict] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -113,6 +128,8 @@ class Reply:
             "inventario": self.inventario,
             "limite": self.limite,
             "assumiu_de": self.assumiu_de,
+            "permissao": self.permissao,
+            "negado": self.negado or [],
         }
 
 
@@ -234,57 +251,93 @@ _LIMIT_OK_RE = re.compile(
     r"^\s*(?:Claude AI usage limit reached|You've hit your (?:\w+ )?limit|You have hit your (?:\w+ )?limit)", re.I
 )
 _EPOCH_RE = re.compile(r"\|(\d{10})\b")
+_MESES = {
+    nome: numero
+    for numero, nomes in enumerate(
+        ("jan", "feb fev", "mar", "apr abr", "may mai", "jun", "jul", "aug ago", "sep set", "oct out", "nov", "dec dez"), 1
+    )
+    for nome in nomes.split()
+}
+_VOLTA = r"(?:try again|retry|available again|resets?|libera(?:do)?|volta)"
+# "resets 10:50pm (America/Sao_Paulo)", "try again at Dec 25th, 2026 3:05 PM", "libera às 14h".
 _AT_RE = re.compile(
-    r"(?:try again|available again|resets?|reset|libera(?:do)?|volta)\s+(?:at|after|às|as|em)?\s*"
-    r"(\d{1,2})(?:[:h](\d{2}))?\s*([ap]\.?m\.?)?",
+    _VOLTA + r"\s+(?:(?:at|on|after|às|as|em)\s+)*"
+    rf"(?:(?P<mes>{'|'.join(_MESES)})[a-zç]*\.?\s+(?P<dia>\d{{1,2}})(?:st|nd|rd|th)?\b"
+    r"(?:,?\s+(?P<ano>\d{4}))?,?\s+(?:(?:at|às|as)\s+)?)?"
+    r"(?P<h>\d{1,2})(?:[:h](?P<m>\d{2})|(?P<cheia>h\b))?(?:\s*(?P<ap>[ap])\.?m\b\.?)?"
+    r"(?:\s*\(?(?P<fuso>UTC|GMT|[A-Za-z]+(?:/[A-Za-z0-9_+\-]+)+)\)?)?",
     re.I,
 )
+_UNIDADE = r"(?:days?|dias?|d|hours?|horas?|hrs?|h|minutes?|minutos?|mins?|m|seconds?|segundos?|secs?|s)"
 _IN_RE = re.compile(
-    r"(?:try again|retry|resets?|available again)\s+in\s+(?:about\s+)?"
-    r"(\d+)\s*(hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b(?:\s*(?:and\s*)?(\d+)\s*(minutes?|mins?|m|seconds?|secs?|s)\b)?",
-    re.I,
+    rf"{_VOLTA}\s+(?:in|em)\s+(?:about\s+)?((?:\d+\s*{_UNIDADE}\b[\s,]*(?:(?:and|e)\s+)?)+)", re.I
 )
+_JA_VOLTOU_S = 300  # "resets 10:50pm" lido às 22:52: acabou de voltar, não é amanhã
 
 
 def _unit_s(unit: str) -> int:
-    unit = unit.lower()
-    if unit.startswith("h"):
-        return 3600
-    if unit.startswith("m"):
-        return 60
-    return 1
+    return {"d": 86400, "h": 3600, "m": 60}.get(unit[:1].lower(), 1)
+
+
+def _fuso(nome: str | None):
+    """Fuso citado no aviso. None = horário deste computador, que é o que as CLIs escrevem; também quando o Python não
+    tem a base de fusos (no Windows ela não vem junto: `pip install tzdata` é opcional)."""
+    if not nome:
+        return None
+    if nome.upper() in {"UTC", "GMT"}:
+        return timezone.utc
+    try:
+        from zoneinfo import ZoneInfo
+
+        return ZoneInfo(nome)
+    except Exception:  # noqa: BLE001 - nome inventado ou sem tzdata
+        return None
+
+
+def _horario_citado(match: re.Match, now: float) -> float | None:
+    hour, minute = int(match["h"]), int(match["m"] or 0)
+    if match["ap"]:
+        if not 1 <= hour <= 12:
+            return None
+        hour = hour % 12 + (12 if match["ap"].lower() == "p" else 0)
+    elif not match["m"] and not match["cheia"]:
+        return None  # "resets 5": número solto não é horário
+    if hour > 23 or minute > 59:
+        return None
+    tz = _fuso(match["fuso"])
+
+    def ts(dia: date) -> float:
+        # Sem fuso, o datetime ingênuo segue o relógio do Windows (inclusive horário de verão naquele dia).
+        return datetime(dia.year, dia.month, dia.day, hour, minute, tzinfo=tz).timestamp()
+
+    hoje = datetime.fromtimestamp(now, tz).date()
+    if not match["mes"]:
+        volta = ts(hoje)
+        return volta if volta > now - _JA_VOLTOU_S else ts(hoje + timedelta(days=1))
+    mes, dia = _MESES[match["mes"].lower()], int(match["dia"])
+    if match["ano"]:
+        return ts(date(int(match["ano"]), mes, dia))
+    volta = ts(date(hoje.year, mes, dia))
+    return volta if volta > now - 86400 else ts(date(hoje.year + 1, mes, dia))  # avisado em dezembro para janeiro
 
 
 def libera_em(text: str, now: float | None = None) -> str | None:
     """Quando o limite volta, se o aviso disser (epoch do Claude, "try again at 9:05 PM", "in 2 hours")."""
     text = text or ""
     now = time.time() if now is None else now
-    match = _EPOCH_RE.search(text)
-    if match:
-        return datetime.fromtimestamp(int(match.group(1))).astimezone().isoformat(timespec="minutes")
-    match = _IN_RE.search(text)
-    if match:
-        seconds = int(match.group(1)) * _unit_s(match.group(2))
-        if match.group(3):
-            seconds += int(match.group(3)) * _unit_s(match.group(4))
-        return datetime.fromtimestamp(now + seconds).astimezone().isoformat(timespec="minutes")
-    match = _AT_RE.search(text)
-    if match:
-        hour = int(match.group(1))
-        minute = int(match.group(2) or 0)
-        ampm = (match.group(3) or "").lower().replace(".", "")
-        if ampm == "pm" and hour < 12:
-            hour += 12
-        if ampm == "am" and hour == 12:
-            hour = 0
-        if hour > 23 or minute > 59:
+    try:
+        if match := _EPOCH_RE.search(text):
+            volta = float(match.group(1))
+        elif match := _IN_RE.search(text):
+            volta = now + sum(int(n) * _unit_s(u) for n, u in re.findall(rf"(\d+)\s*({_UNIDADE})\b", match.group(1), re.I))
+        else:
+            citados = (_horario_citado(match, now) for match in _AT_RE.finditer(text))
+            volta = next((item for item in citados if item is not None), None)
+        if volta is None:
             return None
-        base = datetime.fromtimestamp(now).astimezone()
-        when = base.replace(hour=hour, minute=minute, second=0, microsecond=0)
-        if when.timestamp() <= now:  # já passou hoje: é amanhã
-            when = datetime.fromtimestamp(when.timestamp() + 86400).astimezone()
-        return when.isoformat(timespec="minutes")
-    return None
+        return datetime.fromtimestamp(volta).astimezone().isoformat(timespec="minutes")
+    except (ValueError, OverflowError, OSError):
+        return None  # 31 de fevereiro, ano absurdo...
 
 
 def limit_hit(reply: "Reply") -> dict | None:
@@ -306,6 +359,19 @@ def limit_hit(reply: "Reply") -> dict | None:
     if not _LIMIT_RE.search(text):
         return None
     return {"limite": True, "libera_em": libera_em(text)}
+
+
+def _acompanha_limite(fn: Callable[..., "Reply"]) -> Callable[..., "Reply"]:
+    """Anota em mesa.limites se a IA avisou limite (ou voltou a responder). Não muda a resposta."""
+
+    @functools.wraps(fn)
+    def chamar(*args, **kwargs) -> "Reply":
+        inicio = time.time()
+        reply = fn(*args, **kwargs)
+        limites.anotar(reply, inicio, limit_hit(reply))
+        return reply
+
+    return chamar
 
 
 # ---------- Grok (plugável): Cursor Agent CLI ou API da xAI ----------
@@ -344,6 +410,7 @@ def grok_available() -> bool:
     return bool(grok_status()["available"])
 
 
+@_acompanha_limite
 def ask_grok(prompt: str, *, system: str | None = None, model: str | None = None, effort: str | None = None) -> Reply:
     """Grok por um dos dois caminhos que existirem: Cursor Agent CLI (primeiro) ou API da xAI."""
     started = time.perf_counter()
@@ -600,7 +667,8 @@ def cursor_status() -> dict[str, Any]:
 
 
 def status() -> dict[str, Any]:
-    return {"providers": [cursor_status(), claude_status(), codex_status(), grok_status()]}
+    itens = [cursor_status(), claude_status(), codex_status(), grok_status()]
+    return {"providers": [{**item, "limite": limites.estado(item["id"])} for item in itens]}
 
 
 def ask(
@@ -726,6 +794,70 @@ def ask_cursor(prompt: str, *, effort: str | None = None) -> Reply:
 # ---------- Claude ----------
 
 
+@contextmanager
+def _temporarios() -> Iterator[Callable[[str, str], str]]:
+    """Arquivos que a CLI lê ao iniciar (instrução, regras do modo seguro). Somem quando o pedido acaba."""
+    criados: list[Path] = []
+
+    def gravar(texto: str, sufixo: str) -> str:
+        config.ensure_dirs()
+        path = config.DATA / f"claude-{uuid.uuid4().hex}{sufixo}"
+        criados.append(path)
+        path.write_text(texto, encoding="utf-8", errors="replace", newline="")
+        return str(path)
+
+    try:
+        yield gravar
+    finally:
+        for path in criados:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def limpar_temporarios() -> None:
+    """Sobras de quando a Mesa foi morta no meio de um pedido. Só as de ontem: outra Mesa pode estar usando as novas."""
+    try:
+        for path in config.DATA.glob("claude-*.*"):
+            if re.fullmatch(r"claude-[0-9a-f]{32}\.(?:txt|json)", path.name) and time.time() - path.stat().st_mtime > 86400:
+                path.unlink()
+    except OSError:
+        pass
+
+
+def _instrucao(binary: str, flag: str, texto: str, gravar: Callable[[str, str], str]) -> list[str]:
+    """`--system-prompt`/`--append-system-prompt`. No claude.cmd (npm) o cmd.exe reinterpretaria aspas, %, & e quebra
+    de linha, e _run recusa: ali o texto vai por arquivo (as versões `-file` das mesmas opções)."""
+    if _is_batch(binary) and _CMD_META.search(texto):
+        return [f"{flag}-file", gravar(texto, ".txt")]
+    return [flag, texto]
+
+
+def _seguranca(modo: str, prompt: str, gravar: Callable[[str, str], str]) -> list[str]:
+    """Opções da CLI para a permissão escolhida (veja mesa.permissao)."""
+    if modo == "livre":
+        return ["--dangerously-skip-permissions", "--permission-mode", "bypassPermissions"]
+    regras = gravar(json.dumps(permissao.ajustes(), ensure_ascii=False), ".json")
+    flags = ["--restricted", "--strict-mcp-config", "--permission-mode", "acceptEdits", "--permission-prompts", "none"]
+    flags += ["--tools", permissao.FERRAMENTAS, "--settings", regras]
+    for pasta in permissao.pastas_de_anexo(prompt):
+        flags += ["--add-dir", pasta]
+    return flags
+
+
+def pode_retomar_claude(cwd: str) -> bool:
+    """No modo seguro, só dá para retomar sessão cuja pasta fica dentro da pasta de trabalho: ela vira o alcance."""
+    if permissao.efetiva() == "livre":
+        return True
+    from mesa import casa
+
+    alvo = casa.local_path(cwd)
+    raiz = _work_root().resolve()
+    return alvo is not None and (alvo == raiz or raiz in alvo.parents)
+
+
+@_acompanha_limite
 def ask_claude(
     prompt: str,
     *,
@@ -847,16 +979,25 @@ def _ask_claude_cli(
         work = config.WORKDIR
         timeout = 120
     else:
-        # Sem MESA_PASTA vale o padrão de sempre (se não existir, o perfil); configurada, ela é criada.
-        work = _work_root() if env("MESA_PASTA") else write_root()
+        modo = permissao.efetiva()
+        # Livre, sem MESA_PASTA: o padrão de sempre (se não existir, o perfil). Configurada, ou no modo seguro, ela é
+        # criada: a pasta atual é o alcance do modo seguro e nunca pode virar o perfil inteiro.
+        work = _work_root() if env("MESA_PASTA") or modo == "segura" else write_root()
         if not work.is_dir():
             work = Path.home()
         session_id = str(uuid.uuid4())
-        cmd = claude_work_cmd(binary, session_id, chosen, effort, system)
-        reply = _run_claude(
-            cmd, prompt, str(work), WORK_CAP_S, chosen, started, effort, IDLE_MESSAGE.format(ia="Claude"),
-            idle=WORK_IDLE_S, session_id=session_id,
-        )
+        instrucao = system or SYSTEM_DEFAULT
+        if modo == "segura":
+            instrucao = f"{system or SYSTEM_SEGURO}\n\n{NOTA_SEGURA}"
+        with _temporarios() as gravar:
+            cmd = claude_work_cmd(
+                binary, session_id, chosen, effort,
+                _instrucao(binary, "--append-system-prompt", instrucao, gravar), _seguranca(modo, prompt, gravar),
+            )
+            reply = _run_claude(
+                cmd, prompt, str(work), WORK_CAP_S, chosen, started, effort, IDLE_MESSAGE.format(ia="Claude"),
+                idle=WORK_IDLE_S, session_id=session_id, modo=modo,
+            )
         # Sessão real: a resposta pode ser continuada depois (aba "Continuar esta conversa").
         if not reply.ok and not reply.interrupted:
             reply = _interrupted(reply, session_id)  # erro/queda no meio do trabalho também é interrupção
@@ -867,8 +1008,8 @@ def _ask_claude_cli(
     return _run_claude(cmd, prompt, str(work), timeout, chosen, started, effort, "O Claude não respondeu a tempo.")
 
 
-def claude_text_cmd(binary: str, model: str, effort: str | None, system: str) -> list[str]:
-    """Só texto, sem ferramentas e sem conectores MCP: barato. Usado para planejar."""
+def claude_text_cmd(binary: str, model: str, effort: str | None, instrucao: list[str]) -> list[str]:
+    """Só texto, sem ferramentas e sem conectores MCP: barato. Usado para planejar. `instrucao`: de _instrucao()."""
     check_model(model)
     return [
         binary,
@@ -882,14 +1023,14 @@ def claude_text_cmd(binary: str, model: str, effort: str | None, system: str) ->
         model,
         "--effort",
         "max" if effort == "ultra" else (effort or "low"),
-        "--system-prompt",
-        system,
+        *instrucao,
         "--tools",
         "",
         "--strict-mcp-config",
     ]
 
 
+@_acompanha_limite
 def ask_text(
     provider: str, prompt: str, *, system: str, model: str | None = None, effort: str | None = None, timeout: float = 240
 ) -> Reply:
@@ -910,33 +1051,25 @@ def ask_text(
     if not binary:
         return _fail("claude", chosen, started, "CLI claude não encontrada no PATH", effort=chosen_effort)
     config.ensure_dirs()
-    cmd = claude_text_cmd(binary, chosen, chosen_effort, system)
-    return _run_claude(cmd, prompt, str(config.WORKDIR), timeout, chosen, started, chosen_effort, "O Claude não respondeu a tempo.")
+    with _temporarios() as gravar:
+        cmd = claude_text_cmd(binary, chosen, chosen_effort, _instrucao(binary, "--system-prompt", system, gravar))
+        return _run_claude(cmd, prompt, str(config.WORKDIR), timeout, chosen, started, chosen_effort, "O Claude não respondeu a tempo.")
 
 
-def claude_work_cmd(binary: str, session_id: str, model: str, effort: str | None, system: str | None) -> list[str]:
-    """Pedido de trabalho com sessão própria (--session-id), para poder continuar depois."""
+def claude_work_cmd(
+    binary: str, session_id: str, model: str, effort: str | None, instrucao: list[str], seguranca: list[str]
+) -> list[str]:
+    """Pedido de trabalho com sessão própria (--session-id), para poder continuar depois.
+
+    `instrucao` vem de _instrucao() e `seguranca` de _seguranca(): quem chama decide a permissão de propósito."""
     check_model(model)
     check_session_id(session_id)
-    cmd = [
-        binary,
-        "-p",
-        "--output-format",
-        "json",
-        "--session-id",
-        session_id,
-        "--dangerously-skip-permissions",
-        "--permission-mode",
-        "bypassPermissions",
-        "--model",
-        model,
-        "--append-system-prompt",
-        system or SYSTEM_DEFAULT,
-    ]
+    cmd = [binary, "-p", "--output-format", "json", "--session-id", session_id, *seguranca, "--model", model, *instrucao]
     claude_effort = "max" if effort == "ultra" else effort
     if claude_effort:
         cmd.extend(["--effort", claude_effort])
-    cmd.extend(["--add-dir", str(Path.home())])
+    if "--restricted" not in seguranca:
+        cmd.extend(["--add-dir", str(Path.home())])
     return cmd
 
 
@@ -1038,7 +1171,7 @@ def _interrupted(reply: Reply, session_id: str | None) -> Reply:
     return reply
 
 
-def claude_resume_cmd(binary: str, session_id: str, model: str, effort: str | None) -> list[str]:
+def claude_resume_cmd(binary: str, session_id: str, model: str, effort: str | None, seguranca: list[str]) -> list[str]:
     """Continua a MESMA sessão do Claude: a mensagem cai na conversa real, visível no app."""
     check_model(model)
     check_session_id(session_id)
@@ -1049,9 +1182,7 @@ def claude_resume_cmd(binary: str, session_id: str, model: str, effort: str | No
         session_id,
         "--output-format",
         "json",
-        "--dangerously-skip-permissions",
-        "--permission-mode",
-        "bypassPermissions",
+        *seguranca,
         "--model",
         model,
     ]
@@ -1061,6 +1192,7 @@ def claude_resume_cmd(binary: str, session_id: str, model: str, effort: str | No
     return cmd
 
 
+@_acompanha_limite
 def resume_claude(
     session_id: str,
     cwd: str,
@@ -1077,15 +1209,60 @@ def resume_claude(
     binary = claude_binary()
     if not binary:
         return _fail("claude", chosen, started, "CLI claude não encontrada no PATH", effort=chosen_effort)
-    cmd = claude_resume_cmd(binary, session_id, chosen, chosen_effort)
-    reply = _run_claude(
-        cmd, prompt, cwd, WORK_CAP_S, chosen, started, chosen_effort, IDLE_MESSAGE.format(ia="Claude"),
-        idle=WORK_IDLE_S, session_id=session_id,
-    )
+    modo = permissao.efetiva()
+    if not pode_retomar_claude(cwd):
+        reply = _fail(
+            "claude", chosen, started,
+            f"Esta conversa do Claude é de outra pasta, e no modo seguro ele só trabalha dentro de {_work_root()}. "
+            "Continue no modo só texto ou mude a permissão do Claude para Livre.",
+            effort=chosen_effort,
+        )
+        reply.permissao = modo
+        return reply
+    with _temporarios() as gravar:
+        cmd = claude_resume_cmd(binary, session_id, chosen, chosen_effort, _seguranca(modo, prompt, gravar))
+        reply = _run_claude(
+            cmd, prompt, cwd, WORK_CAP_S, chosen, started, chosen_effort, IDLE_MESSAGE.format(ia="Claude"),
+            idle=WORK_IDLE_S, session_id=session_id, modo=modo,
+        )
     if not reply.ok and not reply.interrupted:
         reply = _interrupted(reply, session_id)
     reply.session_id = session_id
     reply.cwd = cwd
+    return reply
+
+
+_FERRAMENTA_PT = {"read": "ler", "write": "gravar", "edit": "editar", "notebookedit": "editar", "glob": "listar", "grep": "buscar"}
+
+
+def _negados(payload: Any) -> list[dict]:
+    """`permission_denials` da CLI: o que ela barrou neste pedido, sem repetir."""
+    itens = payload.get("permission_denials") if isinstance(payload, dict) else None
+    achados: list[dict] = []
+    for item in itens if isinstance(itens, list) else []:
+        if isinstance(item, dict):
+            negado = {"ferramenta": str(item.get("tool_name") or ""), "alvo": tool_target(item.get("tool_input"))}
+            if negado not in achados:
+                achados.append(negado)
+    return achados[:20]
+
+
+def _aplicar_negados(reply: Reply, payload: Any) -> Reply:
+    """No modo seguro, diz em português o que a CLI barrou."""
+    reply.negado = _negados(payload)
+    if not reply.negado:
+        return reply
+    # Sem os caminhos: o texto da resposta é varrido atrás de arquivos prontos (inventário), e estes não foram feitos.
+    acoes = [_FERRAMENTA_PT.get(item["ferramenta"].lower(), item["ferramenta"] or "agir") for item in reply.negado]
+    aviso = (
+        f"⚠ Modo seguro: o Claude tentou {', '.join(dict.fromkeys(acoes))} onde não tem permissão e foi barrado. "
+        "Ele só lê e edita dentro da pasta de trabalho, sem rodar comandos. "
+        "Se quiser liberar, mude a permissão do Claude para Livre e peça de novo."
+    )
+    if reply.ok:
+        reply.text = f"{reply.text}\n\n{aviso}"
+    else:
+        reply.error = f"{reply.error}\n\n{aviso}"
     return reply
 
 
@@ -1101,7 +1278,15 @@ def _run_claude(
     *,
     idle: float | None = None,
     session_id: str | None = None,
+    modo: str | None = None,
 ) -> Reply:
+    """Roda a CLI. `modo`: a permissão usada (None em pedido só de texto)."""
+    payload: Any = None
+
+    def pronto(reply: Reply) -> Reply:
+        reply.permissao = modo
+        return _aplicar_negados(reply, payload) if modo == "segura" else reply
+
     watch = (lambda: claude_session_mtime(session_id)) if session_id else None
     meta = {"provider": "claude", "session_id": session_id, "model": chosen}
     try:
@@ -1109,47 +1294,55 @@ def _run_claude(
             cmd, input=prompt, timeout=timeout, cwd=cwd, env=_env_claude(), idle=idle, watch=watch, meta=meta
         )
     except procs.Cancelled:
-        return _interrupted(_fail("claude", chosen, started, CANCELLED, effort=effort), session_id)
+        return pronto(_interrupted(_fail("claude", chosen, started, CANCELLED, effort=effort), session_id))
     except subprocess.TimeoutExpired:
-        return _interrupted(_fail("claude", chosen, started, timeout_message, effort=effort), session_id)
+        return pronto(_interrupted(_fail("claude", chosen, started, timeout_message, effort=effort), session_id))
     except Exception as exc:
-        return _fail("claude", chosen, started, f"Falha ao iniciar o Claude: {exc}", effort=effort)
+        return pronto(_fail("claude", chosen, started, f"Falha ao iniciar o Claude: {exc}", effort=effort))
     raw = completed.stdout.strip()
     if completed.returncode != 0 and not raw:
         err = completed.stderr.strip()[:500] or f"claude saiu com código {completed.returncode}"
-        return _fail("claude", chosen, started, err, effort=effort)
+        if "unknown option" in err:
+            err = (
+                "Esta versão do Claude Code é antiga demais para o que a Mesa pediu. Atualize (claude update, ou "
+                f"npm install -g @anthropic-ai/claude-code) e tente de novo. Detalhe: {err}"
+            )
+        return pronto(_fail("claude", chosen, started, err, effort=effort))
     try:
         payload = json.loads(raw)
     except json.JSONDecodeError:
         if completed.returncode != 0:
-            return _fail("claude", chosen, started, raw[:500] or "Claude devolveu saída inválida.", effort=effort)
-        return Reply(provider="claude", ok=True, text=raw, model=chosen, ms=_ms(started), effort=effort)
+            return pronto(_fail("claude", chosen, started, raw[:500] or "Claude devolveu saída inválida.", effort=effort))
+        return pronto(Reply(provider="claude", ok=True, text=raw, model=chosen, ms=_ms(started), effort=effort))
     if not isinstance(payload, dict):
-        return Reply(provider="claude", ok=True, text=raw, model=chosen, ms=_ms(started), effort=effort)
+        return pronto(Reply(provider="claude", ok=True, text=raw, model=chosen, ms=_ms(started), effort=effort))
     if payload.get("is_error"):
-        return _fail("claude", chosen, started, str(payload.get("result") or "erro no Claude"), effort=effort)
+        return pronto(_fail("claude", chosen, started, str(payload.get("result") or "erro no Claude"), effort=effort))
     text = str(payload.get("result") or "").strip()
     if not text:
-        return _fail("claude", chosen, started, "Claude devolveu resposta vazia.", effort=effort)
+        return pronto(_fail("claude", chosen, started, "Claude devolveu resposta vazia.", effort=effort))
     cost = payload.get("total_cost_usd")
     used = chosen
     usage = payload.get("modelUsage")
     if isinstance(usage, dict) and usage:
         used = max(usage, key=lambda name: (usage[name] or {}).get("costUSD", 0) if isinstance(usage[name], dict) else 0)
-    return Reply(
-        provider="claude",
-        ok=True,
-        text=text,
-        model=str(used),
-        ms=_ms(started),
-        cost_usd=float(cost) if isinstance(cost, (int, float)) else None,
-        effort=effort,
+    return pronto(
+        Reply(
+            provider="claude",
+            ok=True,
+            text=text,
+            model=str(used),
+            ms=_ms(started),
+            cost_usd=float(cost) if isinstance(cost, (int, float)) else None,
+            effort=effort,
+        )
     )
 
 
 # ---------- Codex ----------
 
 
+@_acompanha_limite
 def ask_codex(
     prompt: str,
     *,
@@ -1418,6 +1611,7 @@ def codex_resume_cmd(
     return cmd
 
 
+@_acompanha_limite
 def resume_codex(
     thread_id: str,
     prompt: str,

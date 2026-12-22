@@ -10,7 +10,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 from typing import Any
 
-from mesa import casa, config, inventario, ops, orquestra, procs, providers, resumo, store
+from mesa import casa, config, inventario, ops, orquestra, permissao, procs, providers, resumo, store
 from mesa.providers import Reply
 
 KINDS = ("ask", "conversa", "council", "chain", "continuar", "seguir", "orquestrar", "refazer_etapa")
@@ -65,6 +65,7 @@ class Job:
         self.resumo_em: str | None = None
         self.auto_resumo = False  # parou no meio: o resumo automático já foi marcado como "gerando"
         self.sessions: list[dict] = []  # sessões reais abertas por este job (gravadas assim que existem)
+        self.permissao = "segura"  # modo do Claude neste trabalho (start preenche com o que vale)
         self.aprovar = False  # orquestrar com "Aprovar antes de continuar"
         self._decisoes: dict[int, dict] = {}  # etapa -> {"acao": aprovar|refazer, "pedido"}
         self._lock = threading.Lock()
@@ -131,6 +132,7 @@ class Job:
                 "resumo_estado": self.resumo_estado,
                 "resumo_em": self.resumo_em,
                 "aprovar": self.aprovar,
+                "permissao": self.permissao,
             }
 
 
@@ -469,7 +471,8 @@ def _work(job: Job, data: dict) -> None:
         token = procs.bind(job.id)
         imgs = providers.IMAGENS_ANEXAS.set(tuple(str(x) for x in (data.get("_imagens") or [])))
         try:
-            run = _execute(job.kind, data, job.prompt, job.add, job)
+            with permissao.usar(job.permissao):
+                run = _execute(job.kind, data, job.prompt, job.add, job)
             status, error = ("cancelled" if procs.is_cancelled(job.id) else "done"), None
         except procs.Cancelled as exc:
             status, error, run = "cancelled", None, getattr(exc, "mesa_run", None)
@@ -542,10 +545,12 @@ def start(data: dict) -> dict:
             known = _jobs.get(seen[0]) if seen else None
         if known is not None:
             return known.as_dict()
+    modo = permissao.efetiva(data.get("permissao"))  # recusa "livre" quando a configuração é segura
     _anexar(kind, data)
     prompt = _validate(kind, data)
     _prune()
     job = Job(kind, prompt)
+    job.permissao = modo
     if kind == "continuar":
         job.modo = data.get("modo")
         job.aviso = ops.conflito(_text(data, "fonte").lower(), _text(data, "id"))

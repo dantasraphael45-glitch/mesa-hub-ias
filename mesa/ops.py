@@ -434,7 +434,13 @@ def montar_seguir(runs: list[dict], pedido: str, name: str) -> dict:
     last = _ultima(runs, name) or {}
     session = str(last.get("session_id") or "").strip()
     real = bool(session) and (
-        (name == "claude" and providers.claude_session_exists(session)) or name == "codex"
+        (
+            name == "claude"
+            and providers.claude_session_exists(session)
+            # Modo seguro: sessão aberta em outra pasta daria acesso a ela; o fio segue em texto, na pasta de trabalho.
+            and providers.pode_retomar_claude(str(last.get("cwd") or ""))
+        )
+        or name == "codex"
     )
     if real:
         return {"ia": name, "modo": "real", "session_id": session, "cwd": str(last.get("cwd") or ""),

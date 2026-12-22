@@ -2,8 +2,9 @@
 
 Proteções: Host precisa ser 127.0.0.1/localhost na porta da Mesa (barra DNS rebinding);
 Origin, quando vier, precisa ser a própria Mesa (barra CSRF), também em GET; POST exige application/json,
-que outro site não consegue mandar sem preflight. Toda rota /api/* (menos /api/ping) exige o token desta
-execução: vem no cookie HttpOnly SameSite=Strict que a página recebe ao abrir (GET /) ou no header X-Mesa-Token.
+que outro site não consegue mandar sem preflight. Toda rota /api/* (menos /api/ping e /api/entrar) exige o token
+desta execução: vem no cookie HttpOnly SameSite=Strict ou no header X-Mesa-Token. O cookie só sai em /api/entrar, para
+quem apresenta o bilhete de uso único do abrir.py (mesa.acesso); sem ele, GET / mostra como abrir a Mesa.
 """
 
 from __future__ import annotations
@@ -15,12 +16,11 @@ import re
 import secrets
 import sys
 import threading
-from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from mesa import casa, catalogo, config, inventario, jobs, ops, providers, recursos, store
+from mesa import acesso, casa, catalogo, config, inventario, jobs, ops, permissao, providers, recursos, reserva, store
 
 HOST = "127.0.0.1"
 PORT = 8787
@@ -50,8 +50,9 @@ FIO_PATH = re.compile(r"^/api/history/(\d{1,9})/fio$")
 
 # Token aleatório por inicialização: sem ele nenhuma rota /api/* responde (exceto /api/ping).
 TOKEN = secrets.token_urlsafe(32)
-COOKIE = "mesa_token"
-SEM_TOKEN = {"/api/ping"}
+COOKIE = "mesa_token"  # o navegador recebe mesa_token_<porta>: cookie não separa portas, e pode haver duas Mesas
+COOKIE_DURA_S = 30 * 86400  # sobrevive a fechar o navegador (janela restaurada); o token morre com o servidor
+SEM_TOKEN = {"/api/ping", "/api/entrar"}
 MAX_CONEXOES = 64
 SOCKET_TIMEOUT = 30  # segundos sem receber nada numa conexão: ela é fechada (a thread não fica presa)
 LOG_LIMITE = 5_000_000  # bytes de log por execução; depois disso só um aviso
@@ -154,16 +155,20 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- respostas ----------
 
+    def cabecalhos_seguros(self) -> None:
+        """Vão em toda resposta (mesa.midia, que responde em pedaços, também usa)."""
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+
     def _send(self, code: int, body: bytes, content_type: str, extra: dict | None = None) -> None:
         try:
             self.send_response(code)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("X-Frame-Options", "DENY")
-            self.send_header("Referrer-Policy", "no-referrer")
-            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+            self.cabecalhos_seguros()
             if content_type.startswith("text/html"):
                 self.send_header("Content-Security-Policy", CSP)
             for key, value in (extra or {}).items():
@@ -197,17 +202,19 @@ class Handler(BaseHTTPRequestHandler):
             return True
         return origin.lower() in {f"http://{item}" for item in self._allowed()}
 
+    def _cookie(self) -> str:
+        return f"{COOKIE}_{self.server.server_port}"
+
     def _token_ok(self) -> bool:
-        given = self.headers.get("X-Mesa-Token") or ""
-        if not given:
-            raw = self.headers.get("Cookie") or ""
-            try:
-                jar = SimpleCookie(raw)
-            except CookieError:
-                jar = SimpleCookie()
-            morsel = jar.get(COOKIE)
-            given = morsel.value if morsel is not None else ""
-        return bool(given) and hmac.compare_digest(given.encode("utf-8", "replace"), TOKEN.encode("utf-8"))
+        dados = [self.headers.get("X-Mesa-Token") or ""]
+        if not dados[0]:
+            # Separado à mão: um cookie estranho de outro programa em 127.0.0.1 faria o SimpleCookie largar o resto.
+            for parte in (self.headers.get("Cookie") or "").split(";"):
+                nome, _, valor = parte.strip().partition("=")
+                if nome in {self._cookie(), COOKIE}:
+                    dados.append(valor)
+        esperado = TOKEN.encode("utf-8")
+        return any(item and hmac.compare_digest(item.encode("utf-8", "replace"), esperado) for item in dados)
 
     def _guard(self, path: str) -> bool:
         """Host e Origin em todo método; em /api/*, também Sec-Fetch-Site e o token."""
@@ -215,11 +222,12 @@ class Handler(BaseHTTPRequestHandler):
             self._json(403, {"error": "Origem não permitida."})
             return False
         if path.startswith("/api/"):
-            if (self.headers.get("Sec-Fetch-Site") or "").lower() == "cross-site":
+            # same-site também fica fora: outra porta de 127.0.0.1 é "same-site" e receberia o cookie.
+            if (self.headers.get("Sec-Fetch-Site") or "none").strip().lower() not in {"same-origin", "none"}:
                 self._json(403, {"error": "Origem não permitida."})
                 return False
             if path not in SEM_TOKEN and not self._token_ok():
-                self._json(401, {"error": "Sessão da Mesa expirada ou ausente. Recarregue a página."})
+                self._json(401, {"error": "Sessão da Mesa expirada ou ausente. Abra a Mesa de novo pelo atalho (abrir.py)."})
                 return False
         return True
 
@@ -283,15 +291,14 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/ping":
             # O atalho usa isto para saber que quem responde na porta é mesmo a Mesa.
-            self._json(200, {"app": "mesa", "versao": "1.1"})
+            # `acesso`: esta Mesa pede bilhete (uma versão antiga, ainda no ar, entregava o cookie em GET /).
+            self._json(200, {"app": "mesa", "versao": "1.1", "acesso": 1})
             return
         if path == "/api/status":
             self._json(200, providers.status())
             return
         if path == "/api/config":
-            from mesa import reserva
-
-            self._json(200, {**reserva.ler_config(), "grok": providers.grok_status()})
+            self._json(200, reserva.config_publica())
             return
         if path == "/api/rota":
             # O que o modo Automático vai fazer com este pedido (mostrado ao lado do Enviar).
@@ -353,6 +360,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/models":
             self._json(200, catalogo.list_models())
             return
+        if path == "/entrar":
+            self._send(200, acesso.pagina_entrar(self.server.server_port).encode("utf-8"), "text/html; charset=utf-8")
+            return
+        if path == "/entrar.js":
+            self._send(200, acesso.JS_ENTRAR.encode("utf-8"), "text/javascript; charset=utf-8")
+            return
         if path in STATIC:
             name, content_type = STATIC[path]
             if name == "favicon.ico":
@@ -360,11 +373,11 @@ class Handler(BaseHTTPRequestHandler):
                 if icon.is_file():
                     self._send(200, icon.read_bytes(), content_type)
                     return
-            extra = None
-            if name == "index.html":
-                # A página recebe o token num cookie que o JS não lê (HttpOnly) e que outro site não manda (Strict).
-                extra = {"Set-Cookie": f"{COOKIE}={TOKEN}; HttpOnly; SameSite=Strict; Path=/"}
-            self._file(name, content_type, extra)
+            if name == "index.html" and not self._token_ok():
+                pagina = acesso.pagina_fechada(self.server.server_port)
+                self._send(403, pagina.encode("utf-8"), "text/html; charset=utf-8")
+                return
+            self._file(name, content_type)
             return
         if path.startswith("/geradas/"):
             name = path.removeprefix("/geradas/")
@@ -380,7 +393,18 @@ class Handler(BaseHTTPRequestHandler):
         # --- /recursos ---
         self._json(404, {"error": "Não encontrado."})
 
-    def _file(self, name: str, content_type: str, extra: dict | None = None) -> None:
+    def _entrar(self, data: dict) -> None:
+        """Troca o bilhete do abrir.py pelo cookie, que o JS não lê (HttpOnly) e outro site não manda (Strict)."""
+        porta = self.server.server_port
+        extra = None
+        if acesso.usar_bilhete(data.get("bilhete"), porta):
+            extra = {"Set-Cookie": f"{self._cookie()}={TOKEN}; HttpOnly; SameSite=Strict; Path=/; Max-Age={COOKIE_DURA_S}"}
+        elif not self._token_ok():  # janela que já tinha acesso e voltou a /entrar (F5, fixada) segue em frente
+            self._json(403, {"error": "Este acesso já foi usado ou venceu. Abra a Mesa de novo pelo atalho (abrir.py)."})
+            return
+        self._send(200, b'{"ok": true}', "application/json; charset=utf-8", extra)
+
+    def _file(self, name: str, content_type: str) -> None:
         web = config.WEB.resolve()
         target = (web / name).resolve()
         if web not in target.parents:
@@ -389,7 +413,7 @@ class Handler(BaseHTTPRequestHandler):
         if not target.is_file():
             self._json(404, {"error": "Arquivo ausente."})
             return
-        self._send(200, target.read_bytes(), content_type, extra)
+        self._send(200, target.read_bytes(), content_type)
 
     def _previa(self, raw: str) -> None:
         # Confere o texto do caminho ANTES de tocar no disco: UNC/\\?\/dispositivo nunca chega ao resolve().
@@ -452,6 +476,17 @@ class Handler(BaseHTTPRequestHandler):
             self._falha(exc)
 
     def _post(self, path: str, data: dict) -> None:
+        if path == "/api/entrar":
+            self._entrar(data)
+            return
+        if path != "/api/config" and "permissao" in data:
+            # /api/jobs confere de novo e guarda no job; nas rotas diretas é isto que restringe.
+            with permissao.usar(permissao.efetiva(data["permissao"])):
+                self._rotas_post(path, data)
+            return
+        self._rotas_post(path, data)
+
+    def _rotas_post(self, path: str, data: dict) -> None:
         if path == "/api/rota":
             from mesa import router
 
@@ -477,9 +512,8 @@ class Handler(BaseHTTPRequestHandler):
             )
             return
         if path == "/api/config":
-            from mesa import reserva
-
-            self._json(200, {**reserva.salvar_config(data), "grok": providers.grok_status()})
+            reserva.salvar_config(data)
+            self._json(200, reserva.config_publica())
             return
         if path == "/api/contexto":
             # Prévia "Contexto enviado": exatamente o que cada IA vai receber se continuar agora.
@@ -618,11 +652,17 @@ def make_server(port: int = PORT) -> MesaServer:
 def serve(port: int = PORT) -> None:
     httpd = make_server(port)
     try:
+        reserva.ler_config()  # decide já se a instalação é nova ou antiga, antes de o histórico crescer
+    except Exception:  # noqa: BLE001 - o pedido lê de novo; sem conseguir ler, vale a permissão segura
+        pass
+    providers.limpar_temporarios()
+    try:
         jobs.recover()  # trabalhos que estavam rodando quando a Mesa caiu viram "interrompidos" no histórico
     except Exception:  # noqa: BLE001
         pass
     if sys.stdout:
-        print(f"Mesa em http://{HOST}:{port}")
+        comando = "py -3 abrir.py" + ("" if port == PORT else f" --port {port}")
+        print(f"Mesa em http://{HOST}:{port}. Para abrir a janela: {comando}", flush=True)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

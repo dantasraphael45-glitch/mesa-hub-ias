@@ -69,6 +69,7 @@ def _esquema(conn: sqlite3.Connection) -> None:
         conn.execute("PRAGMA journal_mode=WAL")  # leitores não travam quem grava
     except sqlite3.OperationalError:
         pass
+    novo = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runs'").fetchone() is None
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS runs (
@@ -92,6 +93,8 @@ def _esquema(conn: sqlite3.Connection) -> None:
         conn.commit()
     conn.execute("CREATE INDEX IF NOT EXISTS runs_raiz ON runs(raiz)")  # sempre, não só na migração
     conn.execute("CREATE TABLE IF NOT EXISTS meta (chave TEXT PRIMARY KEY, valor TEXT)")
+    if novo:  # histórico que começa nesta versão: nunca conta como instalação antiga
+        conn.execute("INSERT OR IGNORE INTO meta (chave, valor) VALUES ('instalacao', '2')")
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS agents (
@@ -107,6 +110,28 @@ def _esquema(conn: sqlite3.Connection) -> None:
         """
     )
     conn.commit()
+
+
+def instalacao_antiga() -> bool:
+    """True se já havia histórico antes de existirem a permissão do Claude e a marca abaixo."""
+    with _lock:
+        conn = _connect()
+        try:
+            if conn.execute("SELECT 1 FROM meta WHERE chave='instalacao'").fetchone():
+                return False
+            return conn.execute("SELECT 1 FROM runs LIMIT 1").fetchone() is not None
+        finally:
+            conn.close()
+
+
+def marcar_instalacao() -> None:
+    with _lock:
+        conn = _connect()
+        try:
+            conn.execute("INSERT OR IGNORE INTO meta (chave, valor) VALUES ('instalacao', '2')")
+            conn.commit()
+        finally:
+            conn.close()
 
 
 # ---------- agentes ----------

@@ -64,16 +64,13 @@ class TestToken(ServerCase):
         self.assertEqual(response.status, 200)
         self.assertEqual(json.loads(data)["app"], "mesa")
 
-    def test_pagina_entrega_cookie_httponly_strict(self):
-        response, _ = self.raw("GET", "/")
-        cookie = response.getheader("Set-Cookie") or ""
-        self.assertIn(f"{server.COOKIE}={server.TOKEN}", cookie)
-        self.assertIn("HttpOnly", cookie)
-        self.assertIn("SameSite=Strict", cookie)
+    def test_pagina_nao_entrega_cookie(self):
+        """Abrir o endereço não basta (a entrada pelo bilhete está em test_acesso)."""
+        response, data = self.raw("GET", "/")
+        self.assertEqual(response.status, 403)
+        self.assertIsNone(response.getheader("Set-Cookie"))
+        self.assertNotIn(server.TOKEN.encode(), data)
         self.assertIn("frame-ancestors 'none'", response.getheader("Content-Security-Policy") or "")
-        # com o cookie recebido, a API responde
-        response, _ = self.raw("GET", "/api/status", headers={"Cookie": cookie.split(";")[0]})
-        self.assertEqual(response.status, 200)
 
     def test_header_token_vale(self):
         response, _ = self.raw("GET", "/api/status", headers={"X-Mesa-Token": server.TOKEN})
@@ -92,8 +89,14 @@ class TestOrigemEMetodos(ServerCase):
         self.assertEqual(code, 403)
 
     def test_get_cross_site(self):
-        code, _ = self.request("GET", "/api/history", headers={"Sec-Fetch-Site": "cross-site"})
-        self.assertEqual(code, 403)
+        for ruim in ("cross-site", "same-site", "Same-Site", "qualquer"):
+            with self.subTest(site=ruim):
+                code, _ = self.request("GET", "/api/history", headers={"Sec-Fetch-Site": ruim})
+                self.assertEqual(code, 403)
+        for bom in ("same-origin", "none", "", "Same-Origin"):
+            with self.subTest(site=bom):
+                code, _ = self.request("GET", "/api/history", headers={"Sec-Fetch-Site": bom})
+                self.assertEqual(code, 200)
 
     def test_content_type_exato(self):
         with mock.patch.object(casa, "run_command") as run:

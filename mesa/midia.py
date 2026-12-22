@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from mesa import config, recursos_db
+from mesa import casa, config, recursos_db
 
 TIPOS = {
     ".png": ("image/png", "imagem"),
@@ -36,11 +36,16 @@ TIPOS = {
     ".flac": ("audio/flac", "audio"),
 }
 CHUNK = 256 * 1024
-_PATH_RE = re.compile(r"[A-Za-z]:[\\/][^\s\"'<>|*?`]+\.[A-Za-z0-9]{2,5}")
 
 
-def _home() -> Path:
-    return Path.home().resolve()
+def _local(raw: str) -> Path | None:
+    """O arquivo dentro do HOME, ou None. casa.local_path confere o TEXTO antes de qualquer resolve(): caminho de
+    rede ou de outro disco nunca chega a ser consultado (sem SMB, sem hash NTLM)."""
+    home = Path.home()
+    achado = casa.local_path(raw, inside=home)
+    if achado is None:  # perfil atrás de junção ou nome curto: o caminho já resolvido também vale
+        achado = casa.local_path(raw, inside=home.resolve())
+    return achado
 
 
 def validar(raw: str) -> Path:
@@ -50,13 +55,8 @@ def validar(raw: str) -> Path:
         raise ValueError("Arquivo não encontrado.")
     if texto.startswith(("\\\\", "//")):
         raise ValueError("Caminhos de rede não são aceitos.")
-    try:
-        alvo = Path(texto).expanduser().resolve()
-    except (OSError, ValueError) as exc:
-        raise ValueError("Arquivo não encontrado.") from exc
-    if str(alvo).startswith("\\\\"):
-        raise ValueError("Caminhos de rede não são aceitos.")
-    if alvo.suffix.lower() not in TIPOS or _home() not in alvo.parents:
+    alvo = _local(texto)
+    if alvo is None or alvo.suffix.lower() not in TIPOS:
         raise ValueError("Arquivo não encontrado.")
     if not alvo.is_file():
         raise ValueError("Arquivo não encontrado.")
@@ -106,6 +106,7 @@ def servir(handler, raw: str, range_header: str | None) -> None:
         handler.send_response(416)
         handler.send_header("Content-Range", f"bytes */{tamanho}")
         handler.send_header("Content-Length", "0")
+        handler.cabecalhos_seguros()
         handler.end_headers()
         return
     ini, fim = (0, tamanho - 1) if faixa is None else faixa
@@ -115,9 +116,7 @@ def servir(handler, raw: str, range_header: str | None) -> None:
     handler.send_header("Content-Length", str(max(0, fim - ini + 1)))
     if faixa is not None:
         handler.send_header("Content-Range", f"bytes {ini}-{fim}/{tamanho}")
-    handler.send_header("Cache-Control", "no-store")
-    handler.send_header("X-Content-Type-Options", "nosniff")
-    handler.send_header("Referrer-Policy", "no-referrer")
+    handler.cabecalhos_seguros()
     handler.end_headers()
     try:
         with alvo.open("rb") as arq:
@@ -203,10 +202,13 @@ def galeria(tipo: str = "", de: str = "", ate: str = "", q: str = "", limite: in
         ext = Path(caminho).suffix.lower()
         if ext not in TIPOS:
             return
-        try:
-            chave = os.path.normcase(str(Path(caminho).expanduser().resolve()))
-        except (OSError, ValueError):
-            return
+        if caminho.startswith("~"):
+            caminho = str(Path.home()) + caminho[1:]
+        if not re.match(r"[A-Za-z]:[\\/]", caminho):
+            return  # rede, relativo ou dispositivo: nem entra na lista
+        local = _local(caminho)
+        # Fora do HOME (ou recusado) aparece como "não existe", sem tocar no disco.
+        chave = os.path.normcase(str(local) if local is not None else os.path.normpath(caminho))
         atual = itens.get(chave)
         if atual is not None:
             if run is not None and atual["run_id"] is None:
@@ -227,7 +229,7 @@ def galeria(tipo: str = "", de: str = "", ate: str = "", q: str = "", limite: in
             except ValueError:
                 mtime = 0.0
         itens[chave] = {
-            "path": str(Path(caminho).expanduser()),
+            "path": str(Path(caminho)),
             "nome": Path(caminho).name,
             "tipo": TIPOS[ext][1],
             "existe": existe,

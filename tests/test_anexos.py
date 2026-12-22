@@ -120,7 +120,7 @@ class TestTiposAceitos(TempData):
                 save(name, payload)
             self.assertIn("não parece", str(ctx.exception))
         self.assertEqual(list(self.data.rglob("*.parte")), [])
-        self.assertEqual([p for p in self.data.rglob("*") if p.is_file() and p.name != "indice-sha256.json"], [])
+        self.assertEqual([p for p in self.data.rglob("*") if p.is_file() and p.name not in {"indice-sha256.json", "config.json"}], [])
 
     def test_texto_com_byte_nulo_ou_utf8_invalido(self):
         for payload in (b"oi\x00mundo", b"\xff\xfe\xfa texto", "ação".encode("latin-1"), b"MZ\x90\x00\x03"):

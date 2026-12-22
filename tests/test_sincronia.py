@@ -77,7 +77,7 @@ class TestModo(unittest.TestCase):
 
 class TestComandos(unittest.TestCase):
     def test_claude_resume(self) -> None:
-        cmd = providers.claude_resume_cmd("claude.exe", SESSION, "claude-haiku-5-5", "low")
+        cmd = providers.claude_resume_cmd("claude.exe", SESSION, "claude-haiku-5-5", "low", [])
         self.assertIn("--resume", cmd)
         self.assertEqual(cmd[cmd.index("--resume") + 1], SESSION)
         self.assertNotIn("--no-session-persistence", cmd)

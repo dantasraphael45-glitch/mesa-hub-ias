@@ -5,29 +5,34 @@ Fica em data/config.json (GET/POST /api/config). A IA de reserva recebe o pedido
 "Já feito (não refaça)" com os caminhos do que a primeira produziu, o resumo do que ela deixou,
 e a instrução de terminar só o que falta. O papel (system) vai junto: um agente da equipe cai
 para o equivalente na outra IA mantendo as instruções dele.
+
+O mesmo arquivo guarda a permissão do Claude (mesa.permissao). Instalação nova começa com a reserva desligada e a
+permissão "não escolhida"; a que já tinha histórico antes destas opções continua como estava (reserva ligada, livre).
 """
 
 from __future__ import annotations
 
 import json
+import sqlite3
 import threading
 import time
 from datetime import datetime
 from typing import Any, Callable
 
-from mesa import config, procs, providers
+from mesa import config, permissao, procs, providers, store
 from mesa.providers import Reply
 
 NOMES = {"claude": "Claude", "codex": "Codex (ChatGPT)", "grok": "Grok"}
 PADRAO: dict[str, Any] = {
-    "auto_reserva": True,
+    "auto_reserva": False,
+    "permissao": None,  # None = a pessoa ainda não escolheu: vale a segura
     "reserva": {
         "claude": ["codex", "grok"],
         "codex": ["claude", "grok"],
         "grok": ["claude", "codex"],
     },
 }
-_lock = threading.Lock()
+_lock = threading.RLock()
 
 PedidoPara = Callable[[str], str] | None
 
@@ -36,14 +41,30 @@ def _path():
     return config.DATA / "config.json"
 
 
-def ler_config() -> dict[str, Any]:
+def _ler_arquivo() -> tuple[dict[str, Any] | None, bool]:
+    """(conteúdo, existe). Conteúdo None com existe=True: o arquivo está lá, mas estragado."""
     try:
-        data = json.loads(_path().read_text(encoding="utf-8"))
+        data = json.loads(_path().read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return None, False
     except (OSError, ValueError):
-        data = {}
-    if not isinstance(data, dict):
-        data = {}
-    final = {"auto_reserva": PADRAO["auto_reserva"], "reserva": {k: list(v) for k, v in PADRAO["reserva"].items()}}
+        return None, True
+    return (data, True) if isinstance(data, dict) else (None, True)
+
+
+def _gravar(data: dict[str, Any]) -> None:
+    config.ensure_dirs()
+    tmp = _path().with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(_path())
+
+
+def _montar(data: dict[str, Any]) -> dict[str, Any]:
+    final = {
+        "auto_reserva": PADRAO["auto_reserva"],
+        "permissao": data["permissao"] if data.get("permissao") in permissao.MODOS else None,
+        "reserva": {k: list(v) for k, v in PADRAO["reserva"].items()},
+    }
     if isinstance(data.get("auto_reserva"), bool):
         final["auto_reserva"] = data["auto_reserva"]
     reserva = data.get("reserva")
@@ -55,27 +76,69 @@ def ler_config() -> dict[str, Any]:
     return final
 
 
+def ler_config() -> dict[str, Any]:
+    data, existe = _ler_arquivo()
+    if data is None and existe:
+        return _montar({})  # arquivo estragado: vale o mais restrito, sem gravar por cima
+    if data is None or "permissao" not in data:
+        data = _primeira_vez(data or {})
+    return _montar(data)
+
+
+def _primeira_vez(data: dict[str, Any]) -> dict[str, Any]:
+    """Primeira leitura desde que a permissão existe: decide UMA vez se a instalação é antiga e grava.
+
+    A marca fica no banco (store.instalacao_antiga): apagar ou reescrever o config.json depois não devolve o
+    "livre" a quem nunca escolheu isso."""
+    with _lock:
+        antiga = store.instalacao_antiga()
+        data = {**data, "permissao": "livre" if antiga else None}
+        if not isinstance(data.get("auto_reserva"), bool):
+            data["auto_reserva"] = antiga
+        try:
+            _gravar({**data, **_montar(data)})
+            store.marcar_instalacao()
+        except (OSError, ValueError, sqlite3.Error):
+            pass  # disco cheio ou somente leitura: vale para agora e tenta de novo na próxima leitura
+        return data
+
+
+def config_publica() -> dict[str, Any]:
+    """O que GET/POST /api/config devolve para a tela."""
+    atual = ler_config()
+    return {
+        **atual,
+        "permissao_escolhida": atual["permissao"] is not None,
+        "permissao_efetiva": permissao.efetiva(),
+        "permissao_opcoes": [dict(item) for item in permissao.OPCOES],
+        "pasta_trabalho": str(config.pasta_trabalho()),
+        "grok": providers.grok_status(),
+    }
+
+
 def salvar_config(data: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ValueError("Config inválida.")
-    atual = ler_config()
-    if "auto_reserva" in data:
-        atual["auto_reserva"] = bool(data["auto_reserva"])
-    reserva = data.get("reserva")
-    if reserva is not None:
-        if not isinstance(reserva, dict):
-            raise ValueError("reserva precisa ser {ia: [ordem]}.")
-        for key, order in reserva.items():
-            if key not in NOMES:
-                raise ValueError(f"IA desconhecida na reserva: {key}.")
-            if not isinstance(order, list) or any(not isinstance(item, str) or item not in NOMES for item in order):
-                raise ValueError(f"Ordem inválida para {key}. Use claude, codex e grok.")
-            atual["reserva"][key] = [item for item in dict.fromkeys(order) if item != key]
     with _lock:
-        config.ensure_dirs()
-        tmp = _path().with_suffix(".tmp")
-        tmp.write_text(json.dumps(atual, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(_path())
+        atual = ler_config()
+        if "auto_reserva" in data:
+            atual["auto_reserva"] = bool(data["auto_reserva"])
+        if "permissao" in data:
+            escolha = permissao.validar(data["permissao"])
+            if escolha is None:
+                raise ValueError("Escolha a permissão do Claude: livre ou segura.")
+            atual["permissao"] = escolha
+        reserva = data.get("reserva")
+        if reserva is not None:
+            if not isinstance(reserva, dict):
+                raise ValueError("reserva precisa ser {ia: [ordem]}.")
+            for key, order in reserva.items():
+                if key not in NOMES:
+                    raise ValueError(f"IA desconhecida na reserva: {key}.")
+                if not isinstance(order, list) or any(not isinstance(item, str) or item not in NOMES for item in order):
+                    raise ValueError(f"Ordem inválida para {key}. Use claude, codex e grok.")
+                atual["reserva"][key] = [item for item in dict.fromkeys(order) if item != key]
+        _gravar(atual)
     return atual
 
 
@@ -178,6 +241,7 @@ def tentar(
         )
         started = time.time()
         # Chama a IA direto. providers.ask passaria de novo por _ask_once e recontaria o limite.
+        # A permissão do Claude é resolvida lá dentro (permissao.efetiva): quem assume não ganha mais alcance.
         chamar = {"claude": providers.ask_claude, "codex": providers.ask_codex, "grok": providers.ask_grok}[proxima]
         if proxima == "codex":
             nova = chamar(instrucao, system=system, image=quer_imagem)

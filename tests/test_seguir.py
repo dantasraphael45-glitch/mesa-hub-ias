@@ -35,7 +35,7 @@ def reply(provider: str, text: str = "ok", *, ok: bool = True, session: str | No
 
 class TestComandos(unittest.TestCase):
     def test_claude_trabalho_tem_session_id_e_persiste(self) -> None:
-        cmd = providers.claude_work_cmd("claude", SID, "haiku", "low", None)
+        cmd = providers.claude_work_cmd("claude", SID, "haiku", "low", [], [])
         self.assertIn("--session-id", cmd)
         self.assertEqual(cmd[cmd.index("--session-id") + 1], SID)
         self.assertNotIn("--no-session-persistence", cmd)

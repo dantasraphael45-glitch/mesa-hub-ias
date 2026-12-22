@@ -26,7 +26,12 @@ from mesa.providers import Reply  # noqa: E402
 
 
 class TempData(unittest.TestCase):
-    """Aponta data/ e workdir/ para uma pasta temporária (nunca mexe no mesa.sqlite real)."""
+    """Aponta data/ e workdir/ para uma pasta temporária (nunca mexe no mesa.sqlite real).
+
+    CONFIG é o data/config.json inicial: por padrão, o de uma instalação antiga (Claude livre, reserva ligada).
+    None = instalação nova."""
+
+    CONFIG: dict | None = {"permissao": "livre", "auto_reserva": True}
 
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -35,13 +40,20 @@ class TempData(unittest.TestCase):
             mock.patch.dict(os.environ),  # tearDown devolve o ambiente como estava
             mock.patch.object(config, "DATA", base / "data"),
             mock.patch.object(config, "WORKDIR", base / "workdir"),
+            # Nenhum teste chama IA de verdade: quem precisa de uma CLI põe a falsa por cima.
+            mock.patch.object(providers, "claude_binary", return_value=None),
+            mock.patch.object(providers, "find_codex", return_value=None),
             # O resumo automático (ao cancelar) chamaria o Haiku de verdade: nos testes ele é falso.
             mock.patch.object(resumo, "gerar", return_value=("**Feito:** teste", "pronto")),
         ]
         for patch in self._patches:
             patch.start()
         os.environ.pop("MESA_PASTA", None)  # os testes valem para a pasta padrão
+        os.environ["LOCALAPPDATA"] = str(base / "local")  # bilhetes de entrada (mesa.acesso)
         self.data = base / "data"
+        if self.CONFIG is not None:
+            self.data.mkdir()
+            (self.data / "config.json").write_text(json.dumps(self.CONFIG), encoding="utf-8")
 
     def tearDown(self) -> None:
         # Espera o que ficou em segundo plano (resumo automático) antes de desfazer os patches: senão a thread

@@ -4,10 +4,14 @@ Distingue três casos antes de abrir a janela:
 - a Mesa já está rodando → só abre a janela;
 - outro programa ocupa a porta 8787 → avisa e não abre nada;
 - a Mesa não conseguiu subir → avisa e mostra o fim do log (data/servidor.log).
+
+A janela abre com um bilhete de uso único (mesa.acesso), que prova ao servidor que é a sua conta do Windows. Para uma
+Mesa iniciada à mão em outra porta (`central.py serve --port N`): `abrir.py --port N`.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import shutil
@@ -20,6 +24,11 @@ import webbrowser
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from mesa import acesso  # noqa: E402
+
 PORT = 8787
 URL = f"http://127.0.0.1:{PORT}/"
 LOG = ROOT / "data" / "servidor.log"
@@ -33,14 +42,19 @@ def port_open() -> bool:
         return False
 
 
-def is_mesa() -> bool:
-    """True só se quem responde na porta é a Mesa (rota /api/ping)."""
+def ping() -> dict | None:
+    """A resposta de /api/ping, ou None se quem está na porta não é a Mesa."""
     try:
         with urllib.request.urlopen(f"{URL}api/ping", timeout=1.5) as response:
             data = json.loads(response.read().decode("utf-8"))
-        return isinstance(data, dict) and data.get("app") == "mesa"
+        return data if isinstance(data, dict) and data.get("app") == "mesa" else None
     except Exception:  # noqa: BLE001
-        return False
+        return None
+
+
+def is_mesa() -> bool:
+    """True só se quem responde na porta é a Mesa (rota /api/ping)."""
+    return ping() is not None
 
 
 def warn(message: str) -> None:
@@ -122,15 +136,36 @@ def start_server() -> subprocess.Popen:
     )
 
 
+def endereco() -> str:
+    """Onde a janela abre: /entrar com um bilhete novo. Uma Mesa antiga ainda no ar não conhece o bilhete."""
+    if not (ping() or {}).get("acesso"):
+        return URL
+    return f"{URL}entrar#{acesso.criar_bilhete(PORT)}"
+
+
 def open_window() -> None:
+    try:
+        url = endereco()
+    except OSError as exc:
+        warn(f"Não consegui preparar o acesso à Mesa em {acesso.pasta()}.\n\nDetalhe: {exc.strerror or type(exc).__name__}")
+        return
     browser = browser_app()
     if browser:
-        subprocess.Popen([str(browser), f"--app={URL}"])
+        subprocess.Popen([str(browser), f"--app={url}"])
         return
-    webbrowser.open(URL)
+    webbrowser.open(url)
 
 
-def main() -> None:
+def usar_porta(port: int) -> None:
+    global PORT, URL
+    PORT = port
+    URL = f"http://127.0.0.1:{port}/"
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="abrir", description="Abre a janela da Mesa")
+    parser.add_argument("--port", type=int, default=PORT)
+    usar_porta(parser.parse_args(argv).port)
     if port_open():
         if is_mesa():
             open_window()
