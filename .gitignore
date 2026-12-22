@@ -1,0 +1,17 @@
+.env
+data/*.sqlite
+data/*.sqlite-*
+data/codex-last-*.txt
+web/geradas/
+data/clips/
+__pycache__/
+*.pyc
+.workdir-scratch/
+data/continuacoes.jsonl
+data/fila-cursor.jsonl
+data/clips/*.parte
+workdir/*
+!workdir/.gitkeep
+
+data/*
+!data/.gitkeep

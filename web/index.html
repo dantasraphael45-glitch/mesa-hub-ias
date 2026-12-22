@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Mesa</title>
+  <link rel="stylesheet" href="/style.css" />
+  <link rel="stylesheet" href="/recursos.css" />
+</head>
+<body>
+  <div class="bench">
+    <header class="bar">
+      <div class="plate">
+        <span class="plate-name" title="Mesa local: roda só neste computador">Mesa</span>
+        <span class="plate-sub">Cursor, Claude e Codex</span>
+      </div>
+      <button type="button" id="bar-voltar" class="bar-voltar hidden" title="Voltar às respostas (Esc)">← Respostas</button>
+      <nav class="bar-actions" aria-label="Seções">
+        <button type="button" data-house="chats">Chats</button>
+        <button type="button" data-house="fila" id="fila-btn" title="Fila do Cursor: vazia">Fila <span id="fila-count" class="badge hidden"></span></button>
+        <button type="button" data-house="github">GitHub</button>
+        <button type="button" data-house="plugins">Plugins</button>
+        <button type="button" data-house="pc">PC</button>
+      </nav>
+    </header>
+
+    <aside class="rail">
+      <section class="unit">
+        <h2 class="unit-title">Estado</h2>
+        <div id="lamps" role="status" aria-live="polite"></div>
+      </section>
+
+      <form id="composer" class="unit grow" autocomplete="off">
+        <h2 class="unit-title">Tarefa</h2>
+        <div class="modes" role="tablist" aria-label="Como as IAs trabalham">
+          <button type="button" class="mode is-on" id="mode-ask" role="tab" aria-selected="true" aria-controls="mode-help" data-mode="ask">Uma IA</button>
+          <button type="button" class="mode" id="mode-conversa" role="tab" aria-selected="false" aria-controls="mode-help" tabindex="-1" data-mode="conversa">Conversa</button>
+          <button type="button" class="mode" id="mode-council" role="tab" aria-selected="false" aria-controls="mode-help" tabindex="-1" data-mode="council">Juntas</button>
+          <button type="button" class="mode" id="mode-chain" role="tab" aria-selected="false" aria-controls="mode-help" tabindex="-1" data-mode="chain">Depois</button>
+        </div>
+        <p id="mode-help" role="tabpanel">Uma IA responde o pedido.</p>
+
+        <div id="ask-row">
+          <label class="field wide">
+            <span>IA</span>
+            <select id="provider">
+              <option value="auto">Automático</option>
+              <option value="cursor">Cursor</option>
+              <option value="claude">Claude</option>
+              <option value="codex">Codex</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Modelo</span>
+            <select id="model"></select>
+          </label>
+          <label class="field">
+            <span>Esforço</span>
+            <select id="effort">
+              <option value="">padrão</option>
+              <option value="low">baixo</option>
+              <option value="medium">médio</option>
+              <option value="high">alto</option>
+              <option value="xhigh">muito alto</option>
+              <option value="max">máximo</option>
+              <option value="ultra">ultra</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="row hidden" id="chain-row">
+          <label class="field">
+            <span>Primeiro</span>
+            <select id="first">
+              <option value="cursor">Cursor</option>
+              <option value="claude">Claude</option>
+              <option value="codex">Codex</option>
+            </select>
+          </label>
+          <span class="arrow" aria-hidden="true">→</span>
+          <label class="field">
+            <span>Depois</span>
+            <select id="second">
+              <option value="codex">Codex</option>
+              <option value="claude">Claude</option>
+              <option value="cursor">Cursor</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="field" id="clip-field">
+          <span>Anexos</span>
+        </div>
+
+        <label class="field grow">
+          <span>Pedido <kbd>Ctrl</kbd>+<kbd>Enter</kbd> envia</span>
+          <textarea id="prompt" rows="7" placeholder="Descreva a tarefa…" required></textarea>
+        </label>
+
+        <div class="actions">
+          <button type="submit" id="send">Enviar</button>
+          <button type="button" id="cancel" class="cancel hidden">Cancelar</button>
+          <p id="wait" class="wait hidden" aria-live="polite">Rodando…</p>
+        </div>
+        <p id="rota" class="rota hidden" aria-live="polite"></p>
+      </form>
+    </aside>
+
+    <main class="main">
+      <section class="pane res">
+        <div class="pane-head">
+          <h2 class="pane-title">Respostas</h2>
+          <button type="button" id="agents-toggle" class="agents-toggle" aria-controls="agents" aria-expanded="false">Agentes</button>
+        </div>
+        <div class="res-body">
+          <div id="results" aria-live="polite"></div>
+          <aside id="agents" class="agents" aria-label="Agentes"></aside>
+        </div>
+      </section>
+      <div id="log-resizer" class="log-resizer" role="separator" aria-orientation="horizontal" tabindex="0"
+        aria-label="Ajustar a altura do histórico" aria-controls="history" title="Arraste para mudar a altura do histórico (duplo clique restaura)"><i></i></div>
+      <section class="pane log">
+        <div class="pane-head">
+          <h2 class="pane-title">Histórico</h2>
+          <input id="history-search" type="search" placeholder="Buscar…" aria-label="Buscar no histórico" />
+          <button type="button" id="refresh">Atualizar</button>
+          <button type="button" id="history-toggle" aria-expanded="true" aria-controls="history" title="Recolher o histórico">▾</button>
+        </div>
+        <ol id="history"></ol>
+      </section>
+    </main>
+  </div>
+  <div id="toasts" role="status" aria-live="polite"></div>
+  <script src="/app.js"></script>
+  <script src="/recursos.js"></script>
+</body>
+</html>
