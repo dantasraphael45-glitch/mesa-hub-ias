@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -14,6 +15,7 @@ import time
 import unittest
 from pathlib import Path
 from unittest import mock
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -28,8 +30,9 @@ class TempData(unittest.TestCase):
 
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
-        base = Path(self._tmp.name)
+        base = Path(self._tmp.name).resolve()  # TEMP pode vir em nome curto (RUNNER~1)
         self._patches = [
+            mock.patch.dict(os.environ),  # tearDown devolve o ambiente como estava
             mock.patch.object(config, "DATA", base / "data"),
             mock.patch.object(config, "WORKDIR", base / "workdir"),
             # O resumo automático (ao cancelar) chamaria o Haiku de verdade: nos testes ele é falso.
@@ -37,9 +40,15 @@ class TempData(unittest.TestCase):
         ]
         for patch in self._patches:
             patch.start()
+        os.environ.pop("MESA_PASTA", None)  # os testes valem para a pasta padrão
         self.data = base / "data"
 
     def tearDown(self) -> None:
+        # Espera o que ficou em segundo plano (resumo automático) antes de desfazer os patches: senão a thread
+        # grava no data/ de verdade, ou segura o mesa.sqlite temporário e a limpeza falha no Windows.
+        for thread in threading.enumerate():
+            if thread.name.startswith(("mesa-job-", "mesa-resumo-")):
+                thread.join(10)
         for patch in reversed(self._patches):
             patch.stop()
         self._tmp.cleanup()
@@ -130,7 +139,7 @@ class TestSeguranca(ServerCase):
 
     def test_traversal_no_chat(self):
         evil = str(casa.CLAUDE_PROJECTS / ".." / "settings.json")
-        code, data = self.request("GET", "/api/chat?fonte=claude&id=" + evil.replace("\\", "/"))
+        code, data = self.request("GET", "/api/chat?fonte=claude&id=" + quote(evil.replace("\\", "/")))
         self.assertEqual(code, 400)
 
 
@@ -202,7 +211,7 @@ class TestHistoricoEFila(ServerCase):
         self.assertEqual(providers.fila(), [])
 
 
-class TestCasa(unittest.TestCase):
+class TestCasa(TempData):  # TempData: a auditoria de run_command não vai para o data/ de verdade
     def test_inside_bloqueia_traversal(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "projects"

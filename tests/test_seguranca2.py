@@ -25,7 +25,7 @@ from mesa import casa, config, procs, providers, reserva, server  # noqa: E402
 from mesa.providers import Reply  # noqa: E402
 from tests.test_mesa import ServerCase, TempData, fake_reply  # noqa: E402
 
-TID = "01a1a855-e763-7751-b2dc-ec9bb02aa9d3"
+TID = "01900000-0000-7000-8000-0000000000a1"
 
 
 class TestToken(ServerCase):
@@ -146,14 +146,15 @@ class TestPrevia(ServerCase):
                 self.assertIsNone(casa.local_path(raw, inside=casa.HOME))
 
     def test_imagem_no_home_passa(self):
-        folder = casa.HOME / "aplicativo" / "central-ias" / "data"
-        try:
-            folder.mkdir(parents=True, exist_ok=True)
-        except OSError:
-            self.skipTest("sem pasta")
+        # Perfil de mentira: o teste não cria nem apaga nada no perfil de verdade.
+        home = self.data.parent / "home"
+        folder = home / "aplicativo" / "data"
+        folder.mkdir(parents=True)
+        patch = mock.patch.object(Path, "home", return_value=home)
+        patch.start()
+        self.addCleanup(patch.stop)
         target = folder / f"teste-previa-{os.getpid()}.png"
         target.write_bytes(b"\x89PNG\r\n\x1a\nxx")
-        self.addCleanup(lambda: target.unlink(missing_ok=True))
         from urllib.parse import quote
 
         code, data = self.request("GET", "/api/previa?path=" + quote(str(target)))
@@ -304,7 +305,7 @@ class TestCodexSandbox(TempData):
         for index, arg in enumerate(cmd):
             if arg == "--add-dir":
                 self.assertNotEqual(cmd[index + 1], home)
-        self.assertEqual(cmd[cmd.index("-C") + 1], str(providers.WRITE_ROOT))
+        self.assertEqual(cmd[cmd.index("-C") + 1], str(providers.write_root()))
         self.assertNotIn("XAI_API_KEY", captured["env"])
         self.assertNotIn("ANTHROPIC_API_KEY", captured["env"])
 
@@ -353,7 +354,7 @@ class TestImagens(TempData):
         img = fora / "a.png"
         img.write_bytes(b"\x89PNG")
         with mock.patch.object(config, "WEB", self.data.parent / "web"), mock.patch.object(
-            providers, "WRITE_ROOT", self.data.parent / "trabalho"
+            config, "pasta_trabalho", return_value=self.data.parent / "trabalho"
         ):
             self.assertEqual(providers._publish_images(0, f"veja {img}", None, scan_all=False), [])
             dentro = self.data.parent / "trabalho" / "b.png"

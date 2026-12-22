@@ -3352,7 +3352,7 @@ function renderPc() {
   const tools = el("div", "house-tools");
   tools.append(
     button("Área de trabalho", () => postJson("/api/abrir", { path: "~/Desktop" })),
-    button("Aplicativo", () => postJson("/api/abrir", { path: "~/aplicativo" })),
+    button("Pasta de trabalho", () => postJson("/api/abrir", { path: "mesa:pasta" })),
   );
   results.append(tools);
   const command = el("div", "house-tools");

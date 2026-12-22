@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from mesa import providers, store
+from mesa import config, providers, store
 
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 _PATH_RE = re.compile(r"[A-Za-z]:[\\/][^\s\"'<>|*?`]+\.[A-Za-z0-9]{1,6}")
@@ -185,7 +185,7 @@ def backfill(runs: list[dict]) -> list[dict]:
                     inv["origem"] = "horario"
                     if not output.get("session_id") and dono and codex_rollout(dono):
                         output["session_id"] = dono
-                        output["cwd"] = str(_home() / "aplicativo")
+                        output["cwd"] = str(config.pasta_trabalho(_home()))
                         output["session_origem"] = "horario"
             output["inventario"] = inv or {"arquivos": [], "imagens": [], "texto": ""}
             mudou = True
@@ -210,7 +210,7 @@ def _rollout_meta(thread_id: str) -> dict:
 
 
 def backfill_fio(runs: list[dict]) -> list[dict]:
-    """Tentativas perdidas do fio: conversas do Codex abertas PELA MESA (codex exec na pasta aplicativo)
+    """Tentativas perdidas do fio: conversas do Codex abertas PELA MESA (codex exec na pasta de trabalho)
     durante o fio, com imagens, que nenhuma resposta guardou (ex.: run apagado ou cortado antes de salvar).
     Ficam no run que abriu o fio como `inventario_extra`, para a continuação lembrar delas."""
     if not runs:
@@ -224,7 +224,7 @@ def backfill_fio(runs: list[dict]) -> list[dict]:
     root = _images_root()
     extra = []
     if inicio > 0 and root.is_dir():
-        aplicativo = str(_home() / "aplicativo").lower()
+        trabalho = str(config.pasta_trabalho(_home())).lower()
         for folder in root.iterdir():
             if not folder.is_dir() or folder.name in usados:
                 continue
@@ -232,7 +232,7 @@ def backfill_fio(runs: list[dict]) -> list[dict]:
             if not imgs:
                 continue
             meta = _rollout_meta(folder.name)
-            if meta.get("originator") != "codex_exec" or str(meta.get("cwd") or "").lower() != aplicativo:
+            if meta.get("originator") != "codex_exec" or str(meta.get("cwd") or "").lower() != trabalho:
                 continue
             extra.append({"session_id": folder.name, "imagens": imgs, "origem": "horario"})
     raiz["inventario_extra"] = extra

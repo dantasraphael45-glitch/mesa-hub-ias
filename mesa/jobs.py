@@ -248,7 +248,7 @@ def recover(*, background: bool = True) -> list[dict]:
                 "ms": int((time.time() - started) * 1000),
                 "error": RESTART_ERROR,
                 "session_id": sess.get("session_id"),
-                "cwd": sess.get("cwd") or str(Path.home() / "aplicativo"),
+                "cwd": sess.get("cwd") or str(config.pasta_trabalho()),
                 "interrupted": True,
                 "images": [],
                 "task_id": "interrompido",

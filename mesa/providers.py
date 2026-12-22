@@ -120,8 +120,6 @@ class Reply:
 _MODEL_RE = re.compile(r"^[A-Za-z0-9][\w.:\-\[\]/]{0,79}$")
 _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 _CMD_META = re.compile(r'["&|<>^%!\r\n]')
-# Pasta onde as IAs podem gravar (o Codex não recebe o HOME inteiro: Startup, atalhos e AppData ficam fora).
-WRITE_ROOT = Path.home() / "aplicativo"
 
 
 def check_model(model: str | None) -> str | None:
@@ -152,12 +150,18 @@ def _run(cmd: list[str], **kwargs):
     return procs.run(cmd, **kwargs)
 
 
+def write_root() -> Path:
+    """Onde as IAs podem gravar (o Codex não recebe o HOME inteiro: Startup, atalhos e AppData ficam fora)."""
+    return config.pasta_trabalho()
+
+
 def _work_root() -> Path:
+    root = write_root()
     try:
-        WRITE_ROOT.mkdir(parents=True, exist_ok=True)
+        root.mkdir(parents=True, exist_ok=True)
     except OSError:
         pass
-    return WRITE_ROOT if WRITE_ROOT.is_dir() else config.WORKDIR
+    return root if root.is_dir() else config.WORKDIR
 
 
 def _env_claude() -> dict[str, str]:
@@ -454,7 +458,11 @@ def _publish_images_inner(since: float, stdout: str, thread_id: str | None, scan
             return
         found.append((stat.st_mtime, path))
 
-    for match in re.findall(r"[A-Za-z]:\\[^\"'\s>]+\.(?:png|jpg|jpeg|webp)", stdout, flags=re.I):
+    resto = r"[^\"'\s>]+\.(?:png|jpg|jpeg|webp)"
+    padroes = [r"[A-Za-z]:\\" + resto]
+    # Perfil com espaço no nome (C:\Users\Maria Silva\...): a pasta permitida entra inteira no padrão.
+    padroes += [re.escape(str(item)).replace(re.escape("\\"), r"\\{1,2}") + r"\\{1,2}" + resto for item in allowed]
+    for match in (achado for padrao in padroes for achado in re.findall(padrao, stdout, flags=re.I)):
         path = Path(match)
         if any(_under(path, folder) for folder in allowed):
             consider(path)
@@ -839,7 +847,8 @@ def _ask_claude_cli(
         work = config.WORKDIR
         timeout = 120
     else:
-        work = Path.home() / "aplicativo"
+        # Sem MESA_PASTA vale o padrão de sempre (se não existir, o perfil); configurada, ela é criada.
+        work = _work_root() if env("MESA_PASTA") else write_root()
         if not work.is_dir():
             work = Path.home()
         session_id = str(uuid.uuid4())
@@ -1204,7 +1213,7 @@ def ask_codex(
     else:
         # --json: o primeiro evento traz o thread_id, que permite continuar esta conversa depois.
         # Sem --sandbox o exec cai no padrão somente-leitura e o Codex não consegue editar nada.
-        # Escrita só na pasta de trabalho (aplicativo): Startup, atalhos e o resto do perfil ficam fora.
+        # Escrita só na pasta de trabalho (MESA_PASTA): Startup, atalhos e o resto do perfil ficam fora.
         cmd.extend(["--json", "--sandbox", "workspace-write"])
     if image_mode:
         (Path.home() / ".codex" / "generated_images").mkdir(parents=True, exist_ok=True)
@@ -1398,7 +1407,7 @@ def codex_resume_cmd(
     # O resume não aceita --sandbox/--add-dir; a mesma permissão de escrita vai por -c (só a pasta de trabalho).
     check_session_id(thread_id, "conversa do Codex")
     check_model(model)
-    root = str(WRITE_ROOT).replace("\\", "\\\\")
+    root = str(write_root()).replace("\\", "\\\\")
     cmd.extend(["-c", 'sandbox_mode="workspace-write"', "-c", f'sandbox_workspace_write.writable_roots=["{root}"]'])
     if model:
         cmd.extend(["-m", model])

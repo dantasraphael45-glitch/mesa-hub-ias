@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -82,6 +83,79 @@ def child_env(keep: tuple[str, ...] | set[str] = (), extra: dict[str, str] | Non
 
 def env(name: str, default: str = "") -> str:
     return os.environ.get(name, default).strip()
+
+
+# ---------- pasta de trabalho das IAs (MESA_PASTA) ----------
+
+_DEVICE_NAME = re.compile(r"^(?:con|prn|aux|nul|clock\$|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])(?:\..*)?$", re.I)
+_PASTAS_AVISADAS: set[str] = set()
+
+
+def pasta_trabalho(home: Path | None = None) -> Path:
+    """Pasta onde as IAs trabalham e podem gravar: MESA_PASTA ou, sem ela, <perfil>\\aplicativo.
+
+    Lida a cada chamada, porque o .env só é carregado depois do import. MESA_PASTA recusada NUNCA cai numa
+    pasta maior que a pedida: vale a workdir/ da própria Mesa, com um aviso."""
+    home = home or Path.home()
+    raw = env("MESA_PASTA")
+    if not raw:
+        return home / "aplicativo"
+    pasta, motivo = _validar_pasta(raw, home)
+    if pasta is not None:
+        return pasta
+    if raw not in _PASTAS_AVISADAS:
+        _PASTAS_AVISADAS.add(raw)
+        try:
+            print(f"[mesa] MESA_PASTA recusada ({motivo}). Usando {WORKDIR}.", file=sys.stderr, flush=True)
+        except (OSError, ValueError):
+            pass  # sem console (pyw) ou console sem acento: o aviso não pode derrubar o pedido
+    return WORKDIR
+
+
+def _validar_pasta(raw: str, home: Path) -> tuple[Path | None, str]:
+    """(pasta, "") se MESA_PASTA é aceitável; (None, motivo) se não."""
+    text = raw
+    if text == "~" or text.startswith(("~/", "~\\")):
+        text = str(home) + text[1:]
+    norm = text.replace("/", "\\")
+    if not re.match(r"^[A-Za-z]:\\", norm):
+        return None, "precisa ser um caminho completo, como D:\\projetos; rede não vale"
+    for part in (item for item in norm[3:].split("\\") if item):
+        if part == ".." or part[-1] in ". " or _DEVICE_NAME.match(part) or any(c in '<>:"|?*' or c < " " for c in part):
+            return None, "tem um nome de pasta inválido"
+    try:
+        lexical = Path(os.path.normpath(norm))
+        resolved = lexical.resolve()  # junção, link ou nome curto: vale o destino de verdade
+        perfis = {Path(os.path.normpath(str(home))), home.resolve()}
+    except (OSError, ValueError):
+        return None, "não consegui conferir o caminho"
+    if str(resolved).startswith("\\\\"):
+        return None, "aponta para a rede"
+
+    def dentro(filho: Path, pai: Path) -> bool:
+        a, b = os.path.normcase(str(filho)), os.path.normcase(str(pai))
+        return a == b or a.startswith(b.rstrip("\\") + "\\")
+
+    sistema = [
+        Path(os.environ[nome])
+        for nome in ("SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "APPDATA", "LOCALAPPDATA")
+        if os.environ.get(nome)
+    ]
+    for pasta in (lexical, resolved):
+        if pasta.parent == pasta:
+            return None, "é a raiz do disco"
+        for perfil in perfis:
+            if dentro(perfil, pasta):
+                return None, "é o perfil inteiro do usuário ou uma pasta acima dele"
+            if dentro(pasta, perfil):
+                primeira = os.path.relpath(str(pasta), str(perfil)).split(os.sep)[0]
+                if primeira.lower() == "appdata" or primeira.startswith("."):
+                    return None, "é uma pasta de configuração do perfil"
+        for reservada in sistema:
+            # Dentro do perfil, AppData já foi tratado acima.
+            if dentro(reservada, pasta) or (dentro(pasta, reservada) and not any(dentro(reservada, p) for p in perfis)):
+                return None, "é ou contém uma pasta do Windows ou de programas"
+    return resolved, ""
 
 
 def ensure_dirs() -> None:

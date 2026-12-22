@@ -570,7 +570,7 @@ def changed_recently(fonte: str, chat_id: str, seconds: int = CONFLICT_S) -> boo
 
 def github_repos() -> dict:
     roots = [
-        HOME / "aplicativo",
+        config.pasta_trabalho(HOME),
         HOME / "Desktop",
         HOME / "Documents",
         HOME / "source",
@@ -639,7 +639,7 @@ def _remote(folder: Path) -> str:
 def clone_github(url: str) -> dict:
     if not GITHUB_URL.match(url.strip()):
         raise ValueError("Use um endereço https://github.com/usuario/repositorio")
-    destination_root = HOME / "aplicativo"
+    destination_root = config.pasta_trabalho(HOME)
     destination_root.mkdir(parents=True, exist_ok=True)
     url = url.strip()
     name = url.rstrip("/").split("/")[-1].removesuffix(".git")
@@ -684,7 +684,7 @@ def clone_github(url: str) -> dict:
 def _remove_partial(destination: Path) -> None:
     """Clone que falhou não deixa pasta pela metade (senão a próxima tentativa diz "A pasta já existe")."""
     try:
-        if destination.is_dir() and (HOME / "aplicativo").resolve() in destination.resolve().parents:
+        if destination.is_dir() and config.pasta_trabalho(HOME).resolve() in destination.resolve().parents:
             shutil.rmtree(destination, ignore_errors=True)
     except OSError:
         pass
@@ -726,6 +726,8 @@ def _mcp_names() -> list[dict]:
 
 def open_path(path: str) -> dict:
     """Abre pasta ou arquivo de mídia/texto. Recusa rede (UNC), dispositivos e qualquer coisa executável."""
+    if path == "mesa:pasta":  # o botão da aba PC não sabe qual é a pasta configurada
+        path = str(config.pasta_trabalho(HOME))
     target = local_path(path)
     if target is None:
         raise ValueError("Caminho inválido. Use uma pasta ou arquivo deste PC (C:\\...).")

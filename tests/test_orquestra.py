@@ -25,7 +25,7 @@ from tests.test_mesa import ServerCase, TempData, wait_status  # noqa: E402
 
 GERAR_REAL = resumo.gerar  # o TempData troca por um falso; este é o de verdade
 SID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
-TID = "01a1a855-e763-7751-b2dc-ec9bb02aa9d3"
+TID = "01900000-0000-7000-8000-0000000000a1"
 
 
 def rep(provider: str, text: str = "ok", *, ok: bool = True, **extra) -> Reply:
