@@ -166,3 +166,7 @@ py -3 -I -m unittest discover -s tests -v
 - `mesa/router.py` — escolha automática de IA, modelo e esforço
 - `mesa/casa.py` — chats antigos, GitHub, plugins, comandos e upload de anexos
 - `mesa/store.py` — histórico em SQLite (`data/mesa.sqlite`)
+
+## Licença
+
+[MIT](LICENSE)
