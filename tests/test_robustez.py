@@ -209,7 +209,7 @@ class TestOrquestra(TempData):
             store.save_agent({"nome": "X", "provider": "claude", "effort": "banana"})
         with self.assertRaises(ValueError):
             store.save_agent({"nome": "X", "provider": "claude", "model": 'x" & echo PWNED & "'})
-        ok = store.save_agent({"nome": "X", "provider": "claude", "model": "claude-opus-5-5[1m]", "effort": "HIGH"})
+        ok = store.save_agent({"nome": "X", "provider": "claude", "model": "claude-opus-5-6[1m]", "effort": "HIGH"})
         self.assertEqual(ok["effort"], "high")
 
     def test_entrega_que_levanta_nao_perde_o_trabalho(self):

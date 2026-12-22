@@ -75,6 +75,17 @@ class TestComandos(unittest.TestCase):
         self.assertEqual(out.error, providers.CANCELLED)
         self.assertEqual(out.session_id, TID)
 
+    def test_continuar_no_codex_cancelado_guarda_o_que_chegou(self) -> None:
+        linha = '{"type":"item.completed","item":{"type":"agent_message","text":"Primeira parte."}}\n'
+        with mock.patch.object(providers, "find_codex", return_value="codex"), mock.patch.object(
+            providers.procs, "run", side_effect=providers.procs.Cancelled(linha)
+        ), mock.patch.object(providers.config, "ensure_dirs"), mock.patch.object(
+            providers, "_publish_images", return_value=[]
+        ):
+            out = providers.resume_codex(TID, "siga")
+        self.assertEqual((out.ok, out.error, out.text), (False, providers.CANCELLED, "Primeira parte."))
+        self.assertTrue(out.interrupted)
+
     def test_as_dict_leva_sessao(self) -> None:
         data = reply("claude", session=SID).as_dict()
         self.assertEqual(data["session_id"], SID)

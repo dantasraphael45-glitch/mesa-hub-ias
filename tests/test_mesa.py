@@ -275,7 +275,7 @@ class TestRouter(unittest.TestCase):
     def test_allow_cursor(self):
         self.assertEqual(router.escolher("oi, tudo bem?")["provider"], "cursor")
         tela = router.escolher("oi, tudo bem?", allow_cursor=False)
-        self.assertEqual((tela["provider"], tela["model"], tela["effort"]), ("claude", "claude-sonnet-5-5", "medium"))
+        self.assertEqual((tela["provider"], tela["model"], tela["effort"]), ("claude", "claude-sonnet-5-6", "medium"))
 
     def test_codigo(self):
         self.assertEqual(router.escolher("tem um bug no python")["provider"], "codex")
@@ -290,8 +290,8 @@ class TestRouter(unittest.TestCase):
         self.assertIn("imagem", reply.text.lower())
 
     def test_apelidos_anthropic(self):
-        self.assertEqual(providers.anthropic_model("sonnet"), "claude-sonnet-5-5")
-        self.assertEqual(providers.anthropic_model("opus"), "claude-opus-5-5")
+        self.assertEqual(providers.anthropic_model("sonnet"), "claude-sonnet-5-6")
+        self.assertEqual(providers.anthropic_model("opus"), "claude-opus-5-6")
         self.assertEqual(providers.anthropic_model("claude-haiku-5-5"), "claude-haiku-5-5")
 
 

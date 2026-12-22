@@ -407,9 +407,9 @@ const fallbackModels = {
   cursor: [["grok-4.7", "Grok 4.7"]],
   claude: [
     ["claude-haiku-5-5", "Haiku 5.5"],
-    ["claude-sonnet-5-5", "Sonnet 5.5"],
-    ["claude-opus-5-5", "Opus 5.5"],
-    ["claude-fable-5-1", "Fable 5.1"],
+    ["claude-sonnet-5-6", "Sonnet 5.6"],
+    ["claude-opus-5-6", "Opus 5.6"],
+    ["claude-fable-5-2", "Fable 5.2"],
   ],
   codex: [
     ["gpt-6-astra", "GPT-6-Astra"],
@@ -419,7 +419,7 @@ const fallbackModels = {
   ],
 };
 const preferredModel = {
-  claude: "claude-sonnet-5-5",
+  claude: "claude-sonnet-5-6",
   codex: "gpt-6-astra",
   cursor: "grok-4.7",
 };

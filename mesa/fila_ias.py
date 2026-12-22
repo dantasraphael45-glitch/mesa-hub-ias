@@ -27,6 +27,11 @@ def _ler():
         return json.loads(_arquivo().read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {"items": [], "pausada": False, "limites": {}, "ignorados": {}}
+    except ValueError:
+        # Arquivo estragado (queda de luz): a Mesa precisa abrir. O original fica guardado e a fila volta pausada.
+        _arquivo().replace(_arquivo().with_suffix(f".estragado-{int(time.time())}.json"))
+        logging.error("A fila estava ilegível. Guardei o arquivo e comecei outra, pausada.")
+        return _salvar({"items": [], "pausada": True, "limites": {}, "ignorados": {}})
 
 
 def _salvar(fila):

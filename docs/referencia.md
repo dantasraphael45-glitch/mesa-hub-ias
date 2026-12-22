@@ -85,7 +85,7 @@ Tudo é opcional. A Mesa lê primeiro `%LOCALAPPDATA%\Mesa\.env` (recomendado, p
 | Variável | Para quê |
 |---|---|
 | `ANTHROPIC_API_KEY` | Claude pela API em vez da CLI |
-| `ANTHROPIC_MODEL` | Modelo padrão da API (`claude-sonnet-5-5`) |
+| `ANTHROPIC_MODEL` | Modelo padrão da API (`claude-sonnet-5-6`) |
 | `CLAUDE_MODEL` | Modelo padrão da CLI (`sonnet`) |
 | `CODEX_MODEL` | Modelo padrão do Codex (`gpt-6-astra`) |
 | `XAI_API_KEY` | Grok pela API da xAI |

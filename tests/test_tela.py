@@ -174,13 +174,13 @@ class TelaTest(unittest.TestCase):
 
     def test_preferencias_antigas_continuam_valendo(self) -> None:
         self.abrir()
-        self.n.js("""localStorage.setItem('mesa.prefs', JSON.stringify({mode: 'ask', provider: 'claude', model: 'claude-opus-5-5', effort: 'high'}))""")
+        self.n.js("""localStorage.setItem('mesa.prefs', JSON.stringify({mode: 'ask', provider: 'claude', model: 'claude-opus-5-6', effort: 'high'}))""")
         self.abrir(limpar=False)
-        self.n.esperar("document.querySelector('#rota').textContent === 'Opus 5.5, esforço alto'")
+        self.n.esperar("document.querySelector('#rota').textContent === 'Opus 5.6, esforço alto'")
         self.enviar("Oi")
         self.n.ver(".margem")
         corpo = self.api.corpos("/api/jobs")[0]
-        self.assertEqual((corpo["provider"], corpo["model"], corpo["effort"]), ("claude", "claude-opus-5-5", "high"))
+        self.assertEqual((corpo["provider"], corpo["model"], corpo["effort"]), ("claude", "claude-opus-5-6", "high"))
 
     def test_quem_responde_pelo_teclado(self) -> None:
         self.abrir()
@@ -453,15 +453,15 @@ class TelaTest(unittest.TestCase):
         self.quem("Equipe")
         self.assertIn("Usar esta conversa como contexto", self.n.texto("#equipe-row"))
         self.n.clicar(".orq-trocas summary")
-        self.n.esperar("!!document.querySelector('.troca-model option[value=claude-opus-5-5]')")
-        self.n.js("(() => { const s = document.querySelector('.troca-model'); s.value = 'claude-opus-5-5'; s.dispatchEvent(new Event('change')); return 1; })()")
+        self.n.esperar("!!document.querySelector('.troca-model option[value=claude-opus-5-6]')")
+        self.n.js("(() => { const s = document.querySelector('.troca-model'); s.value = 'claude-opus-5-6'; s.dispatchEvent(new Event('change')); return 1; })()")
         self.enviar("Façam")
         self.n.esperar("document.querySelectorAll('.pending, .plano, .card').length")
         fim = time.time() + 5
         while not self.api.corpos("/api/jobs") and time.time() < fim:
             time.sleep(0.02)
         corpo = self.api.corpos("/api/jobs")[0]
-        self.assertEqual((corpo["run_id"], corpo["trocas"]["1"]["model"]), (1, "claude-opus-5-5"))
+        self.assertEqual((corpo["run_id"], corpo["trocas"]["1"]["model"]), (1, "claude-opus-5-6"))
 
     def test_mandar_pedido_a_um_agente_leva_os_anexos(self) -> None:
         self.abrir()

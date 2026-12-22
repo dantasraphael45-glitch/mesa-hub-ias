@@ -214,8 +214,8 @@ class TestOrquestrar(TempData):
         with mock.patch.object(
             providers, "ask_text", return_value=rep("claude", json.dumps({"tarefas": [{"agente": "Revisor", "titulo": "R", "pedido": "p"}]}))
         ), mock.patch.object(providers, "ask", side_effect=lambda p, prompt, **k: usados.append(k) or rep(p, "ok")):
-            orquestra.orquestrar("x", agentes_ids=[rev["id"]], overrides={str(rev["id"]): {"model": "claude-opus-5-5", "effort": "high"}})
-        self.assertEqual((usados[0]["model"], usados[0]["effort"]), ("claude-opus-5-5", "high"))
+            orquestra.orquestrar("x", agentes_ids=[rev["id"]], overrides={str(rev["id"]): {"model": "claude-opus-5-6", "effort": "high"}})
+        self.assertEqual((usados[0]["model"], usados[0]["effort"]), ("claude-opus-5-6", "high"))
         self.assertEqual(store.get_agent(rev["id"])["model"], rev["model"], "o cadastro não mudou")
 
     def test_orquestrar_sobre_fio_entra_na_conversa(self):
@@ -270,9 +270,9 @@ class TestSeguirModelos(TempData):
             ops.seguir(
                 base["id"],
                 "siga",
-                modelos={"claude": {"model": "claude-opus-5-5", "effort": "max"}, "codex": {"model": "gpt-6-luna", "effort": ""}},
+                modelos={"claude": {"model": "claude-opus-5-6", "effort": "max"}, "codex": {"model": "gpt-6-luna", "effort": ""}},
             )
-        self.assertEqual(calls["claude"], {"model": "claude-opus-5-5", "effort": "max"})
+        self.assertEqual(calls["claude"], {"model": "claude-opus-5-6", "effort": "max"})
         self.assertEqual(calls["codex"]["model"], "gpt-6-luna")
 
     def test_padrao_e_o_ultimo_usado(self):

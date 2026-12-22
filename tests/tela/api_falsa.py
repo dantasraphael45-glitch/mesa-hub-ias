@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from mesa import config, server
 
-MODELO = {"claude": "claude-sonnet-5-5", "codex": "gpt-6-astra", "cursor": "cursor"}
+MODELO = {"claude": "claude-sonnet-5-6", "codex": "gpt-6-astra", "cursor": "cursor"}
 
 
 def quando(minutos: int = 0) -> str:
@@ -44,9 +44,9 @@ class Api:
         self.sem_ia = False
         self.limites: dict[str, dict] = {}
         self.fila = [{"n": 1, "effort": "low", "at": quando(30), "prompt": "Trocar a cor do botão"}]
-        self.chat = [{"role": "user", "text": "Oi"}, {"role": "assistant", "text": "Olá, **tudo certo**.", "model": "claude-sonnet-5-5"}]
+        self.chat = [{"role": "user", "text": "Oi"}, {"role": "assistant", "text": "Olá, **tudo certo**.", "model": "claude-sonnet-5-6"}]
         self.agentes = [
-            {"id": 1, "nome": "Roteirista", "emoji": "", "provider": "claude", "model": "claude-sonnet-5-5", "effort": "high", "papel": "Escreve roteiros curtos."},
+            {"id": 1, "nome": "Roteirista", "emoji": "", "provider": "claude", "model": "claude-sonnet-5-6", "effort": "high", "papel": "Escreve roteiros curtos."},
             {"id": 2, "nome": "Designer", "emoji": "", "provider": "codex", "model": "gpt-6-astra", "effort": "medium", "papel": "Gera as imagens."},
         ]
         self.receitas = [
@@ -144,11 +144,11 @@ class Api:
             return self.config
         if path == "/api/models":
             return {"cursor": [{"id": "grok-4.7", "name": "Grok 4.7 · este chat"}],
-                    "claude": [{"id": "claude-haiku-5-5", "name": "Haiku 5.5"}, {"id": "claude-sonnet-5-5", "name": "Sonnet 5.5"},
-                               {"id": "claude-opus-5-5", "name": "Opus 5.5"}],
+                    "claude": [{"id": "claude-haiku-5-5", "name": "Haiku 5.5"}, {"id": "claude-sonnet-5-6", "name": "Sonnet 5.6"},
+                               {"id": "claude-opus-5-6", "name": "Opus 5.6"}],
                     "codex": [{"id": "gpt-6-astra", "name": "GPT-6-Astra"}, {"id": "gpt-6-sol", "name": "GPT-6-Sol"}]}
         if path == "/api/rota":
-            return {"rota": {"provider": "claude", "model": "claude-sonnet-5-5", "effort": "medium", "porque": "O pedido é de texto."}}
+            return {"rota": {"provider": "claude", "model": "claude-sonnet-5-6", "effort": "medium", "porque": "O pedido é de texto."}}
         if path == "/api/history":
             busca = q.get("q", "").lower()
             runs = [dict(r) for r in sorted(self.runs, key=lambda r: -r["id"])]
@@ -196,7 +196,7 @@ class Api:
                      "por_ia": {"claude": {"custo": 0.1 * n, "pedidos": n, "ms": 1000}}} for n in range(int(q.get("dias", 14)) - 1, -1, -1)]
             claude = {"custo": 0.42, "pedidos": 9, "ms": 90000, "por_ia": {"claude": {"custo": 0.42, "pedidos": 7, "ms": 60000}, "codex": {"custo": 0, "pedidos": 2, "ms": 30000}}}
             return {"hoje": {"dia": dias[-1]["dia"], **claude}, "sete_dias": claude, "periodo": {"dias": 14, "por_ia": claude["por_ia"]}, "dias": dias,
-                    "maiores": [{"run_id": 1, "dia": dias[-1]["dia"], "provider": "claude", "model": "claude-sonnet-5-5", "custo": 0.2, "ms": 1, "prompt": "Roteiro"}],
+                    "maiores": [{"run_id": 1, "dia": dias[-1]["dia"], "provider": "claude", "model": "claude-sonnet-5-6", "custo": 0.2, "ms": 1, "prompt": "Roteiro"}],
                     "teto": {"usd": 2.0, "avisar_em": 0.8, "gasto_hoje": 0.42, "nivel": "ok", "aviso": ""}, "nota": "O Codex não informa custo."}
         if path == "/api/modelos-pedido":
             return {"modelos": self.receitas}

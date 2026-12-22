@@ -280,18 +280,18 @@ def conversa(prompt: str, *, on_reply: OnReply = None) -> dict:
     if choice["provider"] == "codex":
         opener, critic = "codex", "claude"
         opener_model, opener_effort = "gpt-6-astra", "high"
-        critic_model, critic_effort = "claude-sonnet-5-5", "high"
+        critic_model, critic_effort = "claude-sonnet-5-6", "high"
         final_model, final_effort = "gpt-6-astra", "xhigh"
-    elif choice["model"] == "claude-opus-5-5":
+    elif choice["model"] == "claude-opus-5-6":
         opener, critic = "claude", "codex"
-        opener_model, opener_effort = "claude-opus-5-5", "high"
+        opener_model, opener_effort = "claude-opus-5-6", "high"
         critic_model, critic_effort = "gpt-6-astra", "high"
-        final_model, final_effort = "claude-opus-5-5", "max"
+        final_model, final_effort = "claude-opus-5-6", "max"
     else:
         opener, critic = "claude", "codex"
-        opener_model, opener_effort = "claude-sonnet-5-5", "high"
+        opener_model, opener_effort = "claude-sonnet-5-6", "high"
         critic_model, critic_effort = "gpt-6-astra", "high"
-        final_model, final_effort = "claude-sonnet-5-5", "xhigh"
+        final_model, final_effort = "claude-sonnet-5-6", "xhigh"
 
     agenda = Reply(
         provider="cursor",

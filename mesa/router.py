@@ -59,7 +59,7 @@ def escolher(prompt: str, *, allow_cursor: bool = True) -> dict[str, str]:
     if _has(text, ("máxima", "maxima", "opus", "o mais difícil", "o mais dificil")):
         return {
             "provider": "claude",
-            "model": "claude-opus-5-5",
+            "model": "claude-opus-5-6",
             "effort": "max",
             "porque": "Você pediu o nível mais alto. Vai o Opus no esforço máximo.",
         }
@@ -85,7 +85,7 @@ def escolher(prompt: str, *, allow_cursor: bool = True) -> dict[str, str]:
         if not mentions_code or verbo.startswith(("revis", "revej", "reescrev", "critiqu")):
             return {
                 "provider": "claude",
-                "model": "claude-sonnet-5-5",
+                "model": "claude-sonnet-5-6",
                 "effort": "high" if _has(text, CAREFUL_TEXT) else "medium",
                 "porque": "Trabalho de texto. Sonnet cuida bem de revisão e escrita.",
             }
@@ -107,14 +107,14 @@ def escolher(prompt: str, *, allow_cursor: bool = True) -> dict[str, str]:
     if _has(text, CAREFUL_TEXT):
         return {
             "provider": "claude",
-            "model": "claude-sonnet-5-5",
+            "model": "claude-sonnet-5-6",
             "effort": "high",
             "porque": "Texto ou desenho que pede cuidado. Sonnet no esforço alto.",
         }
     if not allow_cursor:
         return {
             "provider": "claude",
-            "model": "claude-sonnet-5-5",
+            "model": "claude-sonnet-5-6",
             "effort": "medium",
             "porque": "Pedido geral. Sonnet no esforço médio responde bem sem gastar muito.",
         }

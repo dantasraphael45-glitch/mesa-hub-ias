@@ -1707,8 +1707,8 @@ def resume_codex(
         except OSError:
             reply.images = []
         textos = [item["texto"] for item in codex_events(stdout) if item["tipo"] == "texto"]
-        if texto:
-            reply.text = texto[:6000]
+        if textos:
+            reply.text = textos[-1][:6000]
         return reply
 
     try:

@@ -11,7 +11,7 @@ A panel on your own computer for using **Claude** and **Codex** from a single sc
 
 Mesa is an independent project. It is not an Anthropic or OpenAI product, and neither company endorses it.
 
-![Mesa home screen with the task column, the response area and the history (sample data)](docs/img/mesa-inicio.png)
+![Mesa home screen with the history on the left, the request box in the center and ready-made recipes (sample data)](docs/img/mesa-inicio.png)
 
 > The responses shown in the images on this page are samples.
 
@@ -33,7 +33,9 @@ Mesa is an independent project. It is not an Anthropic or OpenAI product, and ne
 
 ![Two answers, from Claude and Codex, to the same request (sample answers)](docs/img/mesa-juntas.png)
 
-![Mesa agents and orchestration panel (sample data)](docs/img/mesa-agentes.png)
+![A team of agents working step by step (sample data)](docs/img/mesa-agentes.png)
+
+![The same screen in the dark theme (sample answers)](docs/img/mesa-escuro.png)
 
 ## Requirements
 
@@ -47,24 +49,23 @@ AI usage counts against your subscription or credits, the same as using each too
 
 ## Installation
 
-**1. Download the project**, either way:
+1. **[Download the .zip](https://github.com/dantasraphael45-glitch/mesa-hub-ias/archive/refs/heads/main.zip)** and extract it (right-click → **Extract All**).
+2. In the extracted folder, double-click **Instalar Mesa** ("Install Mesa").
 
-- With Git:
+Mesa opens and leaves a shortcut on your desktop. If Python is missing, the installer opens the official page. Windows may warn you because the file came from the internet; you can read it here: [`Instalar Mesa.cmd`](Instalar%20Mesa.cmd).
 
-  ```powershell
-  git clone https://github.com/dantasraphael45-glitch/mesa-hub-ias.git
-  cd mesa-hub-ias
-  ```
-
-- Without Git: on [GitHub](https://github.com/dantasraphael45-glitch/mesa-hub-ias), click **Code** → **Download ZIP**, extract it and open the extracted folder.
-
-**2. Open PowerShell in that folder** (in File Explorer, click the address bar, type `powershell` and press Enter).
-
-**3. Run:**
+<details>
+<summary>Prefer the terminal?</summary>
 
 ```powershell
+git clone https://github.com/dantasraphael45-glitch/mesa-hub-ias.git
+cd mesa-hub-ias
 py -3 abrir.py
 ```
+
+Use `py -3 abrir.py --atalho` to create the shortcut too.
+
+</details>
 
 The window opens in Edge or Chrome (or your default browser) at `http://127.0.0.1:8787`.
 

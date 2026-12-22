@@ -28,6 +28,15 @@ class TestFila(unittest.TestCase):
     def add(self, ia="claude", quando=None):
         return f.alterar(dict(acao="adicionar", prompt="teste", provider=ia, quando=quando))["items"][-1]["id"]
 
+    def test_arquivo_estragado_nao_impede_a_mesa_de_abrir(self):
+        arquivo = f.config.DATA / "fila-ias.json"
+        arquivo.write_text('{"items": [', encoding="utf-8")
+        with self.assertLogs(level="ERROR"):
+            f._recuperar()
+        self.assertEqual((f.estado()["items"], f.estado()["pausada"]), ([], True))
+        guardado = list(f.config.DATA.glob("fila-ias.estragado-*.json"))
+        self.assertEqual([g.read_text(encoding="utf-8") for g in guardado], ['{"items": ['])
+
     def test_operacoes(self):
         with self.assertRaises(ValueError):
             self.add("cursor")

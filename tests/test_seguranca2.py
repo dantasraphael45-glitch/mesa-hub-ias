@@ -263,7 +263,7 @@ class TestIdsEModelos(unittest.TestCase):
         self.assertEqual(casa.codex_thread(TID), TID)
 
     def test_modelo(self):
-        for good in ("sonnet", "claude-opus-5-5", "gpt-6-astra", "claude-opus-5-5[1m]", "x/y:z"):
+        for good in ("sonnet", "claude-opus-5-6", "gpt-6-astra", "claude-opus-5-6[1m]", "x/y:z"):
             self.assertEqual(providers.check_model(good), good)
         for bad in ('x" & echo PWNED>a.txt & "', "-c", "a b", "a%PATH%", "a|b", "x" * 200):
             with self.subTest(bad=bad), self.assertRaises(ValueError):

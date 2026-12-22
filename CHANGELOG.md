@@ -1,6 +1,6 @@
 # Mudanças
 
-## Em desenvolvimento
+## [1.2.0] - 2026-12-22
 
 - Instalações novas usam Claude em modo seguro e reserva desligada. Confira **Mais → Permissão e reserva** ao atualizar uma instalação com histórico.
 - Entrada por bilhete temporário de uso único gerado por `abrir.py`, com suporte a `--port`.
@@ -8,6 +8,10 @@
 - Projetos com memória e pasta de trabalho. Exportação de respostas em TXT, Markdown e Word.
 - **Juntar o melhor das duas** solicita uma síntese das respostas recebidas em **Juntas**.
 - Fila persistente do Claude e do Codex com agendamento, edição, ordenação e pausa. Pedidos interrompidos exigem nova ação do usuário.
+- Instalação com 2 cliques por `Instalar Mesa.cmd`, que cria o atalho na área de trabalho.
+- Receitas prontas, texto parcial durante a resposta e horário de volta quando uma IA chega ao limite.
+- Modelos padrão atualizados para Claude Sonnet 5.6 e Opus 5.6.
+- Corrigidos: anexo ignorado ao mandar pedido a um agente, bloco de código ilegível, tabelas sem formatação e esforço ignorado no Automático.
 
 ## [1.1.0] - 2026-12-22
 

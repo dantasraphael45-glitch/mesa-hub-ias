@@ -106,7 +106,7 @@ class TestGuardar(TempData):
         haiku.model = "claude-haiku-5-5"
         self.anota(haiku, inicio=time.time() + 2)
         self.assertEqual(limites._ler()["claude"]["voltou"], False)
-        haiku.model = "claude-opus-5-5"
+        haiku.model = "claude-opus-5-6"
         self.anota(haiku, inicio=time.time() + 2)
         self.assertEqual(limites._ler()["claude"]["voltou"], True)
 

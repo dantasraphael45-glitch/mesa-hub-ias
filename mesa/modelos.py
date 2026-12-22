@@ -22,7 +22,7 @@ PADRAO = (
             "e fechamento com chamada para ação. Frases curtas, do jeito que a pessoa fala."
         ),
         "provider": "claude",
-        "model": "claude-sonnet-5-5",
+        "model": "claude-sonnet-5-6",
         "effort": "medium",
         "fixado": 1,
     },

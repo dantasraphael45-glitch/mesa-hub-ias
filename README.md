@@ -9,7 +9,7 @@ Um painel no seu próprio computador para usar o **Claude** e o **Codex** numa t
 
 A Mesa é um projeto independente. Não é um produto da Anthropic nem da OpenAI, nem é endossado por elas.
 
-![Tela inicial da Mesa, com a coluna da tarefa, a área de respostas e o histórico (dados de exemplo)](docs/img/mesa-inicio.png)
+![Tela inicial da Mesa, com o histórico à esquerda, o campo de pedido no centro e receitas prontas (dados de exemplo)](docs/img/mesa-inicio.png)
 
 > As respostas que aparecem nas imagens desta página são de exemplo.
 
@@ -19,7 +19,7 @@ A Mesa é um projeto independente. Não é um produto da Anthropic nem da OpenAI
 ## O que ela faz
 
 - **Uma IA:** manda o pedido para o Claude ou o Codex, ou escolhe sozinha no modo Automático.
-- **Juntas:** o mesmo pedido para as duas, com as duas respostas juntas na tela.
+- **Juntas:** o mesmo pedido para as duas, com as respostas lado a lado e um botão para juntar o melhor das duas.
 - **Depois:** uma continua o trabalho da outra.
 - **Conversa:** as duas discutem e entregam uma versão final.
 - **Agentes e Orquestrar:** uma equipe com papéis (roteirista, revisor, designer de imagens, programador ou os seus) divide o objetivo em etapas.
@@ -31,7 +31,9 @@ A Mesa é um projeto independente. Não é um produto da Anthropic nem da OpenAI
 
 ![Duas respostas, do Claude e do Codex, para o mesmo pedido (respostas de exemplo)](docs/img/mesa-juntas.png)
 
-![Painel de agentes e orquestração da Mesa (dados de exemplo)](docs/img/mesa-agentes.png)
+![Trabalho de uma equipe de agentes, etapa por etapa (dados de exemplo)](docs/img/mesa-agentes.png)
+
+![A mesma tela no tema escuro (respostas de exemplo)](docs/img/mesa-escuro.png)
 
 ## Antes de instalar
 
@@ -47,24 +49,23 @@ O uso das IAs conta na sua assinatura ou nos seus créditos, como se você usass
 
 ## Instalação
 
-**1. Baixe o projeto**, de um destes jeitos:
+1. **[Baixe o .zip](https://github.com/dantasraphael45-glitch/mesa-hub-ias/archive/refs/heads/main.zip)** e extraia (botão direito → **Extrair tudo**).
+2. Na pasta extraída, clique duas vezes em **Instalar Mesa**.
 
-- Com Git:
+Pronto: a Mesa abre e o atalho **Mesa** fica na área de trabalho. Se faltar o Python, o instalador abre a página oficial. O Windows pode mostrar um aviso por ser um arquivo baixado da internet; o conteúdo é este: [`Instalar Mesa.cmd`](Instalar%20Mesa.cmd).
 
-  ```powershell
-  git clone https://github.com/dantasraphael45-glitch/mesa-hub-ias.git
-  cd mesa-hub-ias
-  ```
-
-- Sem Git: no [GitHub](https://github.com/dantasraphael45-glitch/mesa-hub-ias), clique em **Code** → **Download ZIP**, extraia o arquivo e abra a pasta extraída.
-
-**2. Abra o PowerShell na pasta** (no Explorador de Arquivos, clique na barra de endereço, digite `powershell` e aperte Enter).
-
-**3. Rode:**
+<details>
+<summary>Prefere o terminal?</summary>
 
 ```powershell
+git clone https://github.com/dantasraphael45-glitch/mesa-hub-ias.git
+cd mesa-hub-ias
 py -3 abrir.py
 ```
+
+Use `py -3 abrir.py --atalho` para criar também o atalho.
+
+</details>
 
 A janela abre no Edge ou no Chrome (ou no navegador padrão), no endereço `http://127.0.0.1:8787`.
 

@@ -2,6 +2,7 @@
 
 (() => {
   const url = "/api/fila-ias";
+  const NOMES = {claude: "Claude", codex: "Codex"};
   const pendente = i => ["esperando", "pausado"].includes(i.status);
 
   function contar(data) {
@@ -86,7 +87,7 @@
       pausa.dataset.acao = data.pausada ? "retomar" : "pausar";
       avisos.replaceChildren();
       for (const [provider, volta] of Object.entries(data.limites)) {
-        const linha = el("p", "linha-botoes", provider + (volta
+        const linha = el("p", "linha-botoes", NOMES[provider] + (volta
           ? " · Limite até " + localWhen(volta) : " · Limite sem previsão de retorno"));
         if (!volta) linha.append(button("Liberar IA", () => mudar("liberar", null, {provider}), "b-linha"));
         avisos.append(linha);
@@ -114,8 +115,9 @@
             mudar("remover", id);
         }, "b-linha"));
         lista.append(linhaCasa(fig(provider), el("strong", "texto", item.prompt),
-          [[provider, status, item.quando && localWhen(item.quando), item.permissao,
-            item.projeto_id && "Projeto " + item.projeto_id].filter(Boolean).join(" · "), item.erro], acoes));
+          [[NOMES[provider], status, item.quando && localWhen(item.quando),
+            provider === "claude" && "permissão " + item.permissao,
+            item.projeto_id && "projeto " + (window.nomeProjeto?.(item.projeto_id) || item.projeto_id)].filter(Boolean).join(" · "), item.erro], acoes));
       });
     }
 

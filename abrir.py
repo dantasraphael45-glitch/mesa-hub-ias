@@ -156,6 +156,45 @@ def open_window() -> None:
     webbrowser.open(url)
 
 
+_ATALHO = r"""
+$ErrorActionPreference = 'Stop'
+$casca = New-Object -ComObject WScript.Shell
+$mesa = [Environment]::GetFolderPath('Desktop')
+$argumentos = '"' + $env:MESA_ABRIR + '"'
+foreach ($n in 1..20) {
+  $nome = if ($n -eq 1) { 'Mesa' } else { "Mesa $n" }
+  $caminho = Join-Path $mesa "$nome.lnk"
+  if (-not (Test-Path -LiteralPath $caminho)) { break }
+  if ($casca.CreateShortcut($caminho).Arguments -eq $argumentos) { break }
+}
+$atalho = $casca.CreateShortcut($caminho)
+$atalho.TargetPath = $env:MESA_PYTHON
+$atalho.Arguments = $argumentos
+$atalho.WorkingDirectory = Split-Path $env:MESA_ABRIR
+$atalho.IconLocation = $env:MESA_ICONE
+$atalho.Description = 'Claude e Codex na mesma tela'
+$atalho.Save()
+"""
+
+
+def criar_atalho() -> bool:
+    """Atalho na área de trabalho (a de verdade, mesmo no OneDrive). Nunca troca o atalho de outra pasta."""
+    pythonw = Path(sys.executable).with_name("pythonw.exe")
+    env = dict(os.environ)
+    env["MESA_PYTHON"] = str(pythonw if pythonw.is_file() else sys.executable)
+    env["MESA_ABRIR"] = str(ROOT / "abrir.py")
+    env["MESA_ICONE"] = str(ROOT / "mesa.ico")
+    powershell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    try:
+        feito = subprocess.run(
+            [str(powershell), "-NoProfile", "-NonInteractive", "-Command", _ATALHO],
+            env=env, capture_output=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return feito.returncode == 0
+
+
 def usar_porta(port: int) -> None:
     global PORT, URL
     PORT = port
@@ -165,7 +204,11 @@ def usar_porta(port: int) -> None:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="abrir", description="Abre a janela da Mesa")
     parser.add_argument("--port", type=int, default=PORT)
-    usar_porta(parser.parse_args(argv).port)
+    parser.add_argument("--atalho", action="store_true", help="cria o atalho na área de trabalho antes de abrir")
+    opcoes = parser.parse_args(argv)
+    usar_porta(opcoes.port)
+    if opcoes.atalho and not criar_atalho():
+        warn(f"Não consegui criar o atalho na área de trabalho. A Mesa abre mesmo assim por {ROOT / 'abrir.py'}.")
     if port_open():
         if is_mesa():
             open_window()

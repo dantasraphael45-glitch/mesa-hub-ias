@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from mesa import projetos, fila_ias, exportar
+from mesa import __version__, projetos, fila_ias, exportar
 from mesa import acesso, casa, catalogo, config, inventario, jobs, ops, permissao, providers, recursos, reserva, store
 
 HOST = "127.0.0.1"
@@ -293,7 +293,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/ping":
             # O atalho usa isto para saber que quem responde na porta é mesmo a Mesa.
             # `acesso`: esta Mesa pede bilhete (uma versão antiga, ainda no ar, entregava o cookie em GET /).
-            self._json(200, {"app": "mesa", "versao": "1.1", "acesso": 1})
+            self._json(200, {"app": "mesa", "versao": __version__, "acesso": 1})
             return
         if path == "/api/projetos":
             self._json(200, projetos.listar())

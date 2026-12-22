@@ -153,7 +153,7 @@ AGENTES_PADRAO = (
     {
         "nome": "Roteirista",
         "provider": "claude",
-        "model": "claude-sonnet-5-5",
+        "model": "claude-sonnet-5-6",
         "effort": "high",
         "emoji": "✍️",
         "papel": (

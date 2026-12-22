@@ -16,14 +16,14 @@ ENV_FILE = ROOT / ".env"
 ENV_FILE_SEGURO = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")) / "Mesa" / ".env"
 
 DEFAULT_CLAUDE_MODEL = "sonnet"
-DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5-5"
+DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5-6"
 DEFAULT_CODEX_MODEL = "gpt-6-astra"
 
 ANTHROPIC_ALIASES = {
     "haiku": "claude-haiku-5-5",
-    "sonnet": "claude-sonnet-5-5",
-    "opus": "claude-opus-5-5",
-    "fable": "claude-fable-5-1",
+    "sonnet": "claude-sonnet-5-6",
+    "opus": "claude-opus-5-6",
+    "fable": "claude-fable-5-2",
 }
 
 
