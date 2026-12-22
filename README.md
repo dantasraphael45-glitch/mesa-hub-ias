@@ -14,7 +14,7 @@ A Mesa é um projeto independente. Não é um produto da Anthropic nem da OpenAI
 > As respostas que aparecem nas imagens desta página são de exemplo.
 
 > [!WARNING]
-> **A Mesa deixa as IAs agirem no seu computador.** Nos pedidos de trabalho, o Claude roda **sem pedir permissão** para ler, alterar ou apagar arquivos e executar comandos. Leia [Privacidade e segurança](#privacidade-e-segurança) antes de usar.
+> **Confira Mais → Permissão e reserva antes de enviar pedidos.** Instalações novas começam com o Claude em modo seguro e a reserva desligada. Quem atualiza uma versão com histórico pode continuar em modo livre, com execução de comandos sem confirmação.
 
 ## O que ela faz
 
@@ -24,7 +24,9 @@ A Mesa é um projeto independente. Não é um produto da Anthropic nem da OpenAI
 - **Conversa:** as duas discutem e entregam uma versão final.
 - **Agentes e Orquestrar:** uma equipe com papéis (roteirista, revisor, designer de imagens, programador ou os seus) divide o objetivo em etapas.
 - **Continuar:** retoma a conversa de onde parou, inclusive conversas que você já tinha no Claude Code e no Codex.
-- **Reserva:** se uma IA bater no limite de uso, outra assume o trabalho.
+- **Projetos** agrupam conversas, memória e pasta de trabalho. Use o menu **Salvar** da resposta para baixar TXT, Markdown ou Word ou gravar na pasta.
+- **Fila** permite agendar, editar, ordenar e pausar pedidos do Claude e do Codex. A fila do Cursor fica em **Mais**.
+- **Reserva opcional** permite que outra IA assuma quando a primeira atingir o limite.
 - **Anexos, histórico com busca, galeria, uso, modelos de pedido e backup.**
 
 ![Duas respostas, do Claude e do Codex, para o mesmo pedido (respostas de exemplo)](docs/img/mesa-juntas.png)
@@ -68,11 +70,11 @@ A janela abre no Edge ou no Chrome (ou no navegador padrão), no endereço `http
 
 ## Primeiro uso
 
-1. Em **Estado**, veja se o Claude e o Codex aparecem como disponíveis.
+1. Confira as IAs disponíveis acima do pedido. Em **Mais**, escolha o tema e revise **Permissão e reserva**.
 2. Escreva o pedido em **Pedido**. Comece por algo sem risco, como "Escreva 5 ganchos curtos para um vídeo sobre café".
-3. Deixe em **Uma IA** e **Automático**, ou escolha outro modo.
+3. Clique em **Automático** para escolher quem responde ou deixe a Mesa decidir.
 4. Aperte **Enviar** (ou Ctrl+Enter).
-5. Para seguir na mesma conversa, use **Continuar esta conversa**, embaixo da resposta.
+5. Para continuar, escreva a próxima mensagem na mesma conversa.
 
 As IAs trabalham por padrão na pasta `aplicativo` dentro do seu perfil do Windows. Para usar outra, copie o arquivo `.env.example` para `.env`, escreva nele a linha abaixo (com a sua pasta) e reinicie a Mesa:
 
@@ -80,7 +82,7 @@ As IAs trabalham por padrão na pasta `aplicativo` dentro do seu perfil do Windo
 MESA_PASTA=D:\meus-projetos
 ```
 
-Essa pasta **não** impede o Claude de acessar o resto do computador. Para reiniciar, fechar a janela não basta, porque o servidor continua rodando: encerre o processo `pythonw` no Gerenciador de Tarefas (ou reinicie o computador) e abra de novo.
+Em modo livre, essa pasta **não** impede o Claude de acessar o resto do computador. Para reiniciar, fechar a janela não basta, porque o servidor continua rodando: encerre o processo `pythonw` no Gerenciador de Tarefas (ou reinicie o computador) e abra de novo.
 
 Chaves opcionais (API da Anthropic, Grok) e outros ajustes estão na [referência](docs/referencia.md#configuração-env).
 
@@ -90,7 +92,7 @@ Chaves opcionais (API da Anthropic, Grok) e outros ajustes estão na [referênci
 
 | IA | Em pedidos de trabalho |
 |---|---|
-| **Claude** (linha de comando) | Roda com `--dangerously-skip-permissions`: **não pede confirmação**. Pode ler, alterar e apagar o que o seu usuário do Windows puder, rodar comandos e usar os plugins e conectores que você tiver configurado |
+| **Claude** (linha de comando) | **Segura** permite ler e editar na pasta de trabalho, sem comandos, plugins ou conectores. **Livre** permite agir com os direitos do seu usuário do Windows, inclusive apagar arquivos e rodar comandos sem confirmação |
 | **Codex** | Roda na sandbox `workspace-write` do próprio Codex: a gravação fica na pasta de trabalho (e, em pedidos de imagem, na pasta de imagens geradas). A leitura **não** é restringida pela Mesa |
 
 Cuidados recomendados:
@@ -104,11 +106,11 @@ Cuidados recomendados:
 - O histórico, os anexos e os backups ficam no seu computador, dentro da pasta do projeto, **sem criptografia**.
 - Os pedidos, anexos e o que a IA ler para responder são enviados ao serviço da IA usada (Anthropic, OpenAI e, se você configurar o Grok, Cursor ou xAI).
 - O **resumo** de um trabalho é feito pelo Claude, mesmo que o trabalho tenha sido do Codex.
-- A **reserva vem ligada**: no limite de uso, o trabalho passa para outro serviço. Para desligar, veja a [referência](docs/referencia.md#reserva-por-limite-de-uso).
+- Se a **reserva** estiver ligada, outro serviço poderá receber o pedido e o trabalho parcial. Revise também a memória do projeto, enviada como contexto.
 
 **Acesso à tela**
 
-A Mesa só escuta em `127.0.0.1` e exige um token para proteger contra sites abertos no navegador. Isso **não** protege contra outros programas ou outros usuários do mesmo computador, que podem abrir o endereço local. Não use em computador compartilhado e não exponha a porta na rede.
+A Mesa escuta em `127.0.0.1`. Abra com `py -3 abrir.py`, inclusive após reiniciar o servidor. O lançador autoriza a janela com um bilhete de uso único. Apenas digitar o endereço em outro navegador não concede acesso. Programas da mesma conta do Windows também podem obter acesso. Mantenha a porta fora da rede.
 
 Para relatar uma falha de segurança, veja [SECURITY.md](SECURITY.md).
 

@@ -19,6 +19,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from mesa import projetos
 from mesa import config, limites, permissao, procs
 from mesa.config import (
     ANTHROPIC_ALIASES,
@@ -109,6 +110,7 @@ class Reply:
     permissao: str | None = None
     # O que o modo seguro barrou: [{"ferramenta", "alvo"}]. O aviso em português já vai no texto ou no erro.
     negado: list[dict] | None = None
+    porque: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -117,6 +119,7 @@ class Reply:
             "provider": self.provider,
             "ok": self.ok,
             "text": self.text,
+            "porque": self.porque,
             "model": self.model,
             "ms": self.ms,
             "error": self.error,
@@ -169,7 +172,7 @@ def _run(cmd: list[str], **kwargs):
 
 def write_root() -> Path:
     """Onde as IAs podem gravar (o Codex não recebe o HOME inteiro: Startup, atalhos e AppData ficam fora)."""
-    return config.pasta_trabalho()
+    return projetos.pasta_atual()
 
 
 def _work_root() -> Path:
@@ -178,6 +181,8 @@ def _work_root() -> Path:
         root.mkdir(parents=True, exist_ok=True)
     except OSError:
         pass
+    if not root.is_dir() and (projetos.atual.get() or {}).get("pasta"):
+        raise ValueError("Não consegui abrir a pasta do projeto.")
     return root if root.is_dir() else config.WORKDIR
 
 
@@ -413,6 +418,7 @@ def grok_available() -> bool:
 @_acompanha_limite
 def ask_grok(prompt: str, *, system: str | None = None, model: str | None = None, effort: str | None = None) -> Reply:
     """Grok por um dos dois caminhos que existirem: Cursor Agent CLI (primeiro) ou API da xAI."""
+    prompt = projetos.contexto(prompt)
     started = time.perf_counter()
     instruction = system or SYSTEM_DEFAULT
     binary = find_cursor_agent()
@@ -768,6 +774,7 @@ def limpar_fila() -> None:
 
 
 def ask_cursor(prompt: str, *, effort: str | None = None) -> Reply:
+    prompt = projetos.contexto(prompt)
     started = time.perf_counter()
     config.ensure_dirs()
     record = {
@@ -848,7 +855,7 @@ def _seguranca(modo: str, prompt: str, gravar: Callable[[str, str], str]) -> lis
 
 def pode_retomar_claude(cwd: str) -> bool:
     """No modo seguro, só dá para retomar sessão cuja pasta fica dentro da pasta de trabalho: ela vira o alcance."""
-    if permissao.efetiva() == "livre":
+    if permissao.efetiva() == "livre" and not (projetos.atual.get() or {}).get("pasta"):
         return True
     from mesa import casa
 
@@ -866,6 +873,7 @@ def ask_claude(
     effort: str | None = None,
     reply_only: bool = False,
 ) -> Reply:
+    prompt = projetos.contexto(prompt)
     chosen_effort = check_effort(effort)
     if env("ANTHROPIC_API_KEY"):
         return _ask_anthropic_api(
@@ -976,13 +984,13 @@ def _ask_claude_cli(
             # Sem os conectores MCP: no modo só-texto eles não servem e multiplicam o custo (~1000x).
             "--strict-mcp-config",
         ]
-        work = config.WORKDIR
+        work = _work_root() if (projetos.atual.get() or {}).get("pasta") else config.WORKDIR
         timeout = 120
     else:
         modo = permissao.efetiva()
         # Livre, sem MESA_PASTA: o padrão de sempre (se não existir, o perfil). Configurada, ou no modo seguro, ela é
         # criada: a pasta atual é o alcance do modo seguro e nunca pode virar o perfil inteiro.
-        work = _work_root() if env("MESA_PASTA") or modo == "segura" else write_root()
+        work = _work_root() if projetos.atual.get() or env("MESA_PASTA") or modo == "segura" else write_root()
         if not work.is_dir():
             work = Path.home()
         session_id = str(uuid.uuid4())
@@ -1040,6 +1048,7 @@ def ask_text(
     chosen_effort = check_effort(effort)
     if name in CODEX_NAMES:
         return ask_codex(f"{system}\n\n{prompt}", model=model, effort=chosen_effort or "low", reply_only=True)
+    prompt = projetos.contexto(prompt)
     if env("ANTHROPIC_API_KEY"):
         return _ask_anthropic_api(prompt, system=system, model=model, effort=chosen_effort)
     chosen = model or env("CLAUDE_MODEL", DEFAULT_CLAUDE_MODEL)
@@ -1053,7 +1062,7 @@ def ask_text(
     config.ensure_dirs()
     with _temporarios() as gravar:
         cmd = claude_text_cmd(binary, chosen, chosen_effort, _instrucao(binary, "--system-prompt", system, gravar))
-        return _run_claude(cmd, prompt, str(config.WORKDIR), timeout, chosen, started, chosen_effort, "O Claude não respondeu a tempo.")
+        return _run_claude(cmd, prompt, str(_work_root() if (projetos.atual.get() or {}).get("pasta") else config.WORKDIR), timeout, chosen, started, chosen_effort, "O Claude não respondeu a tempo.")
 
 
 def claude_work_cmd(
@@ -1114,39 +1123,82 @@ def _parse_stamp(value) -> float:
         return 0.0
 
 
-def claude_session_events(session_id: str | None, since: float = 0.0) -> list[dict]:
-    """Passos do Claude gravados na sessão desde `since`: textos e ferramentas usadas (para o resumo)."""
+def linhas_do_fim(path: Path, bloco: int = 1 << 20):
+    """Linhas (bytes) de um .jsonl, da última para a primeira. Sessões longas passam de centenas de MB:
+    quem só quer o final para de ler assim que achou o que precisa."""
+    with path.open("rb") as handle:
+        pos = handle.seek(0, 2)
+        resto: list[bytes] = []  # pedaços (de trás para a frente) da linha cortada no começo do bloco
+        while pos > 0:
+            tamanho = min(bloco, pos)
+            pos -= tamanho
+            handle.seek(pos)
+            partes = handle.read(tamanho).split(b"\n")
+            resto.append(partes[-1])
+            if len(partes) == 1:
+                continue
+            yield b"".join(reversed(resto))
+            yield from reversed(partes[1:-1])
+            resto = [partes[0]]
+        if resto:
+            yield b"".join(reversed(resto))
+
+
+# Folga para linhas gravadas um pouco fora de ordem antes de concluir que o resto é mais antigo que `since`.
+SESSAO_FOLGA_S = 300
+
+
+def _claude_passos_do_fim(session_id: str | None, since: float = 0.0):
+    """Passos de cada resposta do Claude, da mais nova para a mais antiga."""
     path = claude_session_path(session_id)
     if not path:
-        return []
-    events: list[dict] = []
+        return
     try:
-        handle = path.open(encoding="utf-8", errors="replace")
-    except OSError:
-        return []
-    with handle:
-        for raw in handle:
-            if not raw.strip():
+        for raw in linhas_do_fim(path):
+            if b'"assistant"' not in raw:
                 continue
             try:
-                obj = json.loads(raw)
+                obj = json.loads(raw.decode("utf-8", "replace"))
             except json.JSONDecodeError:
                 continue
-            if obj.get("type") != "assistant" or obj.get("isSidechain"):
+            if not isinstance(obj, dict) or obj.get("type") != "assistant" or obj.get("isSidechain"):
                 continue
-            if since and _parse_stamp(obj.get("timestamp")) + 1 < since:
-                continue
+            if since:
+                quando = _parse_stamp(obj.get("timestamp"))
+                if quando and quando + SESSAO_FOLGA_S < since:
+                    return  # daqui para trás é tudo de antes deste trabalho
+                if quando + 1 < since:
+                    continue
             content = (obj.get("message") or {}).get("content")
             if not isinstance(content, list):
                 continue
+            passos: list[dict] = []
             for block in content:
                 if not isinstance(block, dict):
                     continue
                 if block.get("type") == "text" and str(block.get("text") or "").strip():
-                    events.append({"tipo": "texto", "texto": str(block["text"]).strip()})
+                    passos.append({"tipo": "texto", "texto": str(block["text"]).strip()})
                 elif block.get("type") == "tool_use":
-                    events.append({"tipo": "ferramenta", "nome": str(block.get("name") or ""), "alvo": tool_target(block.get("input"))})
-    return events
+                    passos.append({"tipo": "ferramenta", "nome": str(block.get("name") or ""), "alvo": tool_target(block.get("input"))})
+            if passos:
+                yield passos
+    except OSError:
+        return
+
+
+def claude_session_events(session_id: str | None, since: float = 0.0) -> list[dict]:
+    """Passos do Claude gravados na sessão desde `since`: textos e ferramentas usadas (para o resumo)."""
+    grupos = list(_claude_passos_do_fim(session_id, since))
+    return [passo for grupo in reversed(grupos) for passo in grupo]
+
+
+def claude_ultimo_texto(session_id: str | None) -> str:
+    """O último texto que o Claude escreveu na sessão (lê só o final do arquivo)."""
+    for passos in _claude_passos_do_fim(session_id):
+        for passo in reversed(passos):
+            if passo["tipo"] == "texto":
+                return passo["texto"]
+    return ""
 
 
 def tool_target(data) -> str:
@@ -1165,9 +1217,9 @@ def _interrupted(reply: Reply, session_id: str | None) -> Reply:
     reply.interrupted = True
     if session_id and claude_session_exists(session_id):
         reply.session_id = session_id
-        textos = [item["texto"] for item in claude_session_events(session_id) if item["tipo"] == "texto"]
-        if textos:
-            reply.text = textos[-1][:6000]
+        texto = claude_ultimo_texto(session_id)
+        if texto:
+            reply.text = texto[:6000]
     return reply
 
 
@@ -1201,6 +1253,7 @@ def resume_claude(
     model: str | None = None,
     effort: str | None = None,
 ) -> Reply:
+    prompt = projetos.contexto(prompt)
     started = time.perf_counter()
     chosen = model or env("CLAUDE_MODEL", DEFAULT_CLAUDE_MODEL)
     chosen_effort = check_effort(effort)
@@ -1289,6 +1342,10 @@ def _run_claude(
 
     watch = (lambda: claude_session_mtime(session_id)) if session_id else None
     meta = {"provider": "claude", "session_id": session_id, "model": chosen}
+    if session_id and procs.current() and "--output-format" in cmd:
+        indice = cmd.index("--output-format") + 1
+        cmd = [*cmd[:indice], "stream-json", "--verbose", "--include-partial-messages", *cmd[indice + 1:]]
+        meta["stream_claude"] = True
     try:
         completed = _run(
             cmd, input=prompt, timeout=timeout, cwd=cwd, env=_env_claude(), idle=idle, watch=watch, meta=meta
@@ -1379,8 +1436,9 @@ def ask_codex(
             " O pedido pede uma imagem. Use a ferramenta de imagens, "
             "salve o arquivo e descreva em uma frase o que foi gerado."
         )
+    prompt = projetos.contexto(prompt)
     full_prompt = f"{instruction}\n\nPedido:\n{prompt}"
-    work = config.WORKDIR if reply_only else _work_root()
+    work = _work_root() if not reply_only or (projetos.atual.get() or {}).get("pasta") else config.WORKDIR
     last_message = config.DATA / f"codex-last-{uuid.uuid4().hex}.txt"
     cmd = [
         binary,
@@ -1620,6 +1678,7 @@ def resume_codex(
     effort: str | None = None,
 ) -> Reply:
     """Continua a MESMA conversa do Codex: a mensagem cai na thread real, visível no app."""
+    prompt = projetos.contexto(prompt)
     started = time.perf_counter()
     binary = find_codex()
     chosen = model or env("CODEX_MODEL") or DEFAULT_CODEX_MODEL
@@ -1648,8 +1707,8 @@ def resume_codex(
         except OSError:
             reply.images = []
         textos = [item["texto"] for item in codex_events(stdout) if item["tipo"] == "texto"]
-        if textos:
-            reply.text = textos[-1][:6000]
+        if texto:
+            reply.text = texto[:6000]
         return reply
 
     try:

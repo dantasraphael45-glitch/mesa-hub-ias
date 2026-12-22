@@ -11,8 +11,12 @@ import threading
 from mesa import manutencao, midia, modelos, uso
 
 STATIC = {
+    "/projetos.js": ("projetos.js", "text/javascript; charset=utf-8"),
+    "/fila-ias.js": ("fila-ias.js", "text/javascript; charset=utf-8"),
     "/recursos.js": ("recursos.js", "text/javascript; charset=utf-8"),
     "/recursos.css": ("recursos.css", "text/css; charset=utf-8"),
+    "/tema.js": ("tema.js", "text/javascript; charset=utf-8"),
+    "/mesa-ui.js": ("mesa-ui.js", "text/javascript; charset=utf-8"),
 }
 _backup_lock = threading.Lock()
 _backup_tentado: set[str] = set()

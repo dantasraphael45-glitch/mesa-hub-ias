@@ -257,6 +257,7 @@ def orquestrar(
 ) -> dict:
     """aprovar=True: depois de cada etapa que tem dependentes, pausa em "aguardando" até a pessoa
     aprovar (as dependentes andam) ou pedir para refazer (a etapa roda de novo com o ajuste)."""
+    inicio_trabalho = time.monotonic()
     objetivo = (objetivo or "").strip()
     if not objetivo:
         raise ValueError("Escreva o objetivo da equipe.")
@@ -405,6 +406,7 @@ def orquestrar(
                         tarefas[indice]["estado"] = "trabalhando"
                         tarefas[indice]["refeita"] = int(tarefas[indice].get("refeita") or 0) + 1
                         started_at[indice] = time.time()
+                        tarefas[indice]["inicio_ms"] = int((time.monotonic() - inicio_trabalho) * 1000)
                         rodando[ops._pool_submit(pool, trabalhar, tarefas[indice])] = indice
                         mudou = True
                 for indice in list(pendentes):
@@ -431,6 +433,7 @@ def orquestrar(
                         continue
                     tarefas[indice]["estado"] = "trabalhando"
                     started_at[indice] = time.time()
+                    tarefas[indice]["inicio_ms"] = int((time.monotonic() - inicio_trabalho) * 1000)
                     rodando[ops._pool_submit(pool, trabalhar, tarefas[indice])] = indice
                     mudou = True
                 if mudou:

@@ -6,6 +6,7 @@ import json
 import re
 import sqlite3
 import threading
+import unicodedata
 from datetime import datetime, timezone
 from typing import Any
 
@@ -40,7 +41,9 @@ def _obj(raw: Any) -> dict:
 
 
 def _ulower(value: Any) -> str | None:
-    return None if value is None else str(value).lower()
+    return None if value is None else "".join(
+        c for c in unicodedata.normalize("NFD", str(value).lower()) if not unicodedata.combining(c)
+    )
 
 
 def _connect() -> sqlite3.Connection:
@@ -84,6 +87,16 @@ def _esquema(conn: sqlite3.Connection) -> None:
     )
     # raiz: id do run que abriu a conversa. Os "seguir" apontam para ele; o fio é raiz + seguimentos.
     columns = {row[1] for row in conn.execute("PRAGMA table_info(runs)").fetchall()}
+    conn.execute("""CREATE TABLE IF NOT EXISTS projetos (
+        id INTEGER PRIMARY KEY, nome TEXT NOT NULL, memoria TEXT NOT NULL,
+        pasta TEXT NOT NULL, arquivado INTEGER NOT NULL DEFAULT 0)""")
+    if "projeto_id" not in columns:
+        try:
+            conn.execute("ALTER TABLE runs ADD COLUMN projeto_id INTEGER NOT NULL DEFAULT 0")
+        except sqlite3.OperationalError as exc:
+            if "duplicate column" not in str(exc).lower():
+                raise
+    conn.execute("CREATE INDEX IF NOT EXISTS runs_projeto ON runs(projeto_id,id)")
     if "raiz" not in columns:
         try:
             conn.execute("ALTER TABLE runs ADD COLUMN raiz INTEGER")
@@ -318,6 +331,10 @@ def delete_agent(agent_id: int) -> bool:
 def save_run(op: str, prompt: str, ok: bool, payload: dict[str, Any]) -> dict[str, Any]:
     created = datetime.now(timezone.utc).isoformat(timespec="seconds")
     op, prompt = _txt(op), _txt(prompt or "")
+    from mesa.projetos import atual
+    projeto_id = payload.get("projeto_id") or (atual.get() or {}).get("id", 0)
+    if projeto_id:
+        payload = {**payload, "projeto_id": projeto_id}
     texto = _dump(payload)
     payload = json.loads(texto)  # o que volta é o mesmo que foi gravado (já sem surrogate)
     raiz = payload.get("raiz")
@@ -329,8 +346,8 @@ def save_run(op: str, prompt: str, ok: bool, payload: dict[str, Any]) -> dict[st
         conn = _connect()
         try:
             cur = conn.execute(
-                "INSERT INTO runs (created_at, op, prompt, ok, payload, raiz) VALUES (?, ?, ?, ?, ?, ?)",
-                (created, op, prompt, 1 if ok else 0, texto, raiz),
+                "INSERT INTO runs (created_at, op, prompt, ok, payload, raiz, projeto_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (created, op, prompt, 1 if ok else 0, texto, raiz, projeto_id),
             )
             conn.commit()
             run_id = int(cur.lastrowid)
@@ -399,7 +416,7 @@ def _searchable(run: dict[str, Any]) -> list[tuple[str, str]]:
 
 
 def _trecho(text: str, query: str, raio: int = 60) -> str | None:
-    pos = text.lower().find(query.lower())
+    pos = _ulower(text).find(_ulower(query))
     if pos < 0:
         return None
     start = max(0, pos - raio)
@@ -411,7 +428,13 @@ def _trecho(text: str, query: str, raio: int = 60) -> str | None:
 BUSCA_TETO = 5000  # runs candidatos lidos no máximo por busca
 
 
-def list_runs(limit: int = 30, q: str | None = None) -> list[dict[str, Any]]:
+def _numero(valor):
+    if not str(valor).isascii() or not str(valor).isdigit() or len(str(valor)) > 18:
+        raise ValueError("Filtro de histórico inválido.")
+    return int(valor)
+
+
+def list_runs(limit: int = 30, q: str | None = None, projeto_id=None, antes_de=None) -> list[dict[str, Any]]:
     limit = max(1, min(int(limit), 100))
     query = _txt((q or "").strip())
     runs: list[dict[str, Any]] = []
@@ -421,24 +444,28 @@ def list_runs(limit: int = 30, q: str | None = None) -> list[dict[str, Any]]:
             counts = dict(
                 conn.execute("SELECT raiz, COUNT(*) FROM runs WHERE raiz IS NOT NULL GROUP BY raiz").fetchall()
             )
+            sql = "SELECT id, created_at, op, prompt, ok, payload FROM runs WHERE 1"
+            args = []
+            if projeto_id not in (None, ""):
+                sql += " AND projeto_id=?"
+                args.append(_numero(projeto_id))
+            if antes_de not in (None, ""):
+                sql += " AND id<?"
+                args.append(_numero(antes_de))
             if query:
-                low = query.lower()
+                low = _ulower(query)
                 escaped = low.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
                 # Busca no pedido E no payload (respostas, resumos, caminhos de arquivo), sem ligar para
                 # maiúsculas também em acentos (ulower). O payload é JSON: caminhos têm "\\" escapado,
                 # então procura as duas formas. Sem LIMIT fixo: casamento só em chave do JSON ("text",
                 # "ok") não pode esconder os resultados reais mais antigos. Para no teto de leitura.
-                cursor = conn.execute(
-                    "SELECT id, created_at, op, prompt, ok, payload FROM runs "
-                    "WHERE ulower(prompt) LIKE ? ESCAPE '\\' OR ulower(payload) LIKE ? ESCAPE '\\' "
-                    "OR ulower(payload) LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT ?",
-                    (f"%{escaped}%", f"%{escaped}%", f"%{escaped.replace(chr(92) * 2, chr(92) * 4)}%", BUSCA_TETO),
+                sql += (
+                    " AND (ulower(prompt) LIKE ? ESCAPE '\\' OR ulower(payload) LIKE ? ESCAPE '\\' "
+                    "OR ulower(payload) LIKE ? ESCAPE '\\')"
                 )
-            else:
-                cursor = conn.execute(
-                    "SELECT id, created_at, op, prompt, ok, payload FROM runs ORDER BY id DESC LIMIT ?",
-                    (limit,),
-                )
+                args.extend([f"%{escaped}%", f"%{escaped}%", f"%{escaped.replace(chr(92) * 2, chr(92) * 4)}%"])
+            args.append(BUSCA_TETO if query else limit)
+            cursor = conn.execute(sql + " ORDER BY id DESC LIMIT ?", args)
             for row in cursor:
                 run = _row(row)
                 run["continuacoes"] = int(counts.get(run["id"], 0))

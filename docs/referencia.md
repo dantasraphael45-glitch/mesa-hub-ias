@@ -10,7 +10,7 @@ Detalhes para quem vai usar a linha de comando, a API local ou mexer no código.
 - outro programa ocupa a porta: mostra um aviso e não abre nada;
 - a Mesa não consegue subir: mostra um aviso com o fim do log (`data/servidor.log`).
 
-A janela abre no Edge ou no Chrome em modo aplicativo; se nenhum dos dois for encontrado, abre no navegador padrão. O `abrir.py` usa sempre a porta 8787. Para outra porta, rode `py -3 central.py serve --port 9000` e abra o endereço no navegador.
+A janela abre no Edge, Chrome ou navegador padrão. Para outra porta, use `py -3 abrir.py --port 9000` na mesma conta do Windows que executa o servidor. Se o acesso expirar, abra pelo lançador novamente.
 
 O projeto não cria atalho sozinho. Se quiser um, crie um atalho do Windows apontando para `pyw -3 "C:\caminho\da\pasta\abrir.py"`, ajustando o caminho. O ícone `mesa.ico` está na raiz do projeto.
 
@@ -29,14 +29,15 @@ No modo API, respostas do Claude têm no máximo 8192 tokens e não abrem sessã
 
 | Situação | Claude (CLI) | Codex |
 |---|---|---|
-| Pedido de trabalho e retomada de sessão | `--dangerously-skip-permissions --permission-mode bypassPermissions`. Pedidos novos levam também `--add-dir` com o seu perfil | `--sandbox workspace-write` (na retomada, a mesma permissão vai por `-c`) |
+| Trabalho e retomada, permissão segura | `--restricted --strict-mcp-config --permission-mode acceptEdits --permission-prompts none`, com ferramentas de arquivo e regras adicionais | `--sandbox workspace-write` (na retomada, via `-c`) |
+| Trabalho e retomada, permissão livre | `--dangerously-skip-permissions --permission-mode bypassPermissions` | Mesmo sandbox do Codex |
 | Só texto (planejador, resumo, modo `texto`) | `--permission-mode plan --tools "" --strict-mcp-config`, sem sessão salva | `--sandbox read-only --ephemeral` |
 
 Em pedidos de imagem novos, o Codex recebe `--add-dir` para `~/.codex/generated_images`. O que essas permissões significam na prática está em [SECURITY.md](../SECURITY.md).
 
 ### Pasta de trabalho
 
-É a pasta em que o Claude e o Codex começam, na qual o Codex pode gravar e para onde vão os clones do GitHub. O padrão é `aplicativo` dentro do seu perfil (`%USERPROFILE%\aplicativo`). A variável `MESA_PASTA` (no ambiente do Windows ou no `.env`) troca essa pasta; reinicie o servidor depois de mudar. Ela **não** limita o Claude.
+`MESA_PASTA` define a raiz de trabalho. O padrão é `%USERPROFILE%\aplicativo`. Reinicie o servidor após mudar. Projetos podem usar subpastas. No modo livre, o Claude pode acessar arquivos fora da pasta. No seguro, a CLI recebe restrições e pode ler também pastas de anexos citadas. A retomada real do Claude nesse modo exige que a pasta da sessão esteja dentro da raiz de trabalho ou seja a própria raiz.
 
 `MESA_PASTA` precisa ser um caminho completo (ex.: `D:\projetos`). São recusados: caminho de rede, raiz de disco, o perfil inteiro ou uma pasta acima dele, `AppData`, pastas do perfil começadas por ponto e pastas do Windows ou de programas. Quando recusa, a Mesa avisa no log e usa a pasta `workdir` do projeto. Se a pasta escolhida ficar fora do seu perfil, a tela não mostra prévia das mídias dela.
 
@@ -63,7 +64,7 @@ A lista de modelos da tela vem dos catálogos locais do Claude (`~/.claude/cache
 
 ## Reserva por limite de uso
 
-Se uma IA parar por limite de uso ou cota, outra assume o trabalho, recebendo o pedido e o que a primeira já fez. Vem **ligada**. Ordem padrão:
+Se a reserva estiver ligada e uma IA atingir a cota, outra pode assumir recebendo o pedido e o trabalho parcial. A ordem padrão é a seguinte.
 
 | Quem parou | Quem tenta assumir |
 |---|---|
@@ -71,7 +72,7 @@ Se uma IA parar por limite de uso ou cota, outra assume o trabalho, recebendo o 
 | Codex | Claude, depois Grok |
 | Grok | Claude, depois Codex |
 
-A configuração fica em `data/config.json` e pode ser lida ou gravada por `GET` e `POST /api/config`. Não há botão na tela. Para desligar, crie `data/config.json` com:
+Revise **Mais → Permissão e reserva**. Instalações novas começam com permissão efetiva `segura` e reserva desligada. A migração de bases antigas com histórico mantém o Claude livre e ativa a reserva quando ela ainda não tinha valor configurado. Um pedido pode restringir a permissão, sem ampliar a configuração. `GET /api/config` mostra `permissao_efetiva` e `permissao_escolhida`. `POST /api/config` atualiza `data/config.json`. Para desligar a reserva envie o corpo abaixo.
 
 ```json
 {"auto_reserva": false}
@@ -143,7 +144,8 @@ py -3 central.py fila --json
 O servidor só escuta em `127.0.0.1`. Proteções:
 
 - o `Host` precisa ser `127.0.0.1` ou `localhost` na porta da Mesa, e um `Origin` de outro site é recusado (403);
-- toda rota `/api/*`, menos `/api/ping`, exige o token gerado a cada inicialização, enviado no cookie `mesa_token` (entregue por `GET /`) ou no header `X-Mesa-Token`. Sem ele: 401;
+- `abrir.py` abre `/entrar` com um bilhete no fragmento da URL. `POST /api/entrar` troca o bilhete de uso único, válido por três minutos, pelo cookie `mesa_token_<porta>` (`HttpOnly`, `SameSite=Strict`). O cookie pode durar 30 dias, mas o token muda no reinício do servidor.
+- As demais rotas `/api/*`, exceto `/api/ping`, exigem esse token por cookie ou `X-Mesa-Token`. Acessar `/` sem autorização mostra instruções de entrada.
 - `POST` exige `Content-Type: application/json` (415);
 - até 64 conexões ao mesmo tempo; corpo JSON de até 2 MB.
 
@@ -179,7 +181,11 @@ Os endpoints síncronos `/api/ask`, `/api/conversa`, `/api/council`, `/api/chain
 | `GET /api/ping` | Identifica a Mesa (sem token) |
 | `GET /api/status`, `GET /api/models` | Estado das IAs e modelos |
 | `GET`/`POST /api/rota` | O que o Automático faria com um pedido |
-| `GET`/`POST /api/config` | Configuração da reserva |
+| `GET`/`POST /api/config` | Configuração de permissão e reserva |
+| `GET`/`POST /api/projetos` | Lista, cria, edita, ativa ou arquiva projetos |
+| `GET`/`POST /api/fila-ias` | Consulta ou altera a fila do Claude e Codex |
+| `POST /api/juntar` | Inicia uma continuação com `origem` e `run_id` da mesma conversa para combinar respostas |
+| `POST /api/exportar` | Exporta `texto` com `nome`, `formato` (`txt`, `md`, `docx`) e `destino` (`baixar` ou `pasta`). Para salvar na pasta, informe `conversa` com o ID da operação |
 | `GET /api/history?q=&limit=` | Histórico, com busca |
 | `GET /api/history/<id>/fio` | Uma tarefa e todos os seguimentos, em ordem |
 | `POST /api/history/apagar` | Apaga uma operação (`id`; `tudo` apaga a conversa inteira) |
@@ -210,12 +216,12 @@ Os endpoints síncronos `/api/ask`, `/api/conversa`, `/api/council`, `/api/chain
 - **Modo `texto`:** uma IA lê o histórico e responde só na Mesa, sem ferramentas. É o único modo para chats do Cursor, que não recebe mensagens de fora.
 - **App → Mesa:** com um chat aberto e a janela visível, a tela confere a cada 5 s se a conversa mudou (`/api/chat/versao`); se a consulta falhar, espaça até 30 s. A lista lateral atualiza a cada 30 s.
 - **Aviso:** se a conversa mudou nos últimos 45 s por fora da Mesa, aparece "Esta conversa está ativa em outro lugar agora.". Mandar dos dois lados ao mesmo tempo pode embaralhar a ordem.
-- O modo real usa as ferramentas e conectores daquele chat e consome como um pedido normal.
+- O modo real consome como um pedido normal e respeita as permissões da IA.
 
 ## Tarefas da Mesa viram conversas (seguir)
 
 - Respostas de trabalho do Claude (pela CLI) e do Codex abrem uma sessão real: o Claude com `--session-id`, o Codex com `--json` (o `thread_id` vem no evento `thread.started`). A sessão e a pasta ficam salvas no histórico, inclusive em respostas canceladas que já tinham começado.
-- Embaixo do resultado aparece **Continuar esta conversa** (Os dois / Só Claude / Só Codex). Pedido vazio continua de onde parou. Respostas interrompidas têm o botão **Continuar de onde parou**.
+- Para continuar, envie outra mensagem na conversa. Em **Juntas**, use **Juntar o melhor das duas** para pedir uma síntese em uma nova execução.
 - Tarefa antiga sem sessão: a IA recebe o fio em texto como pedido novo e, dali em diante, tem sessão.
 - Cada seguimento é uma operação `seguir` ligada à original; no histórico aparece com o selo `↳ #número`.
 - Essas sessões aparecem em **Chats** com o prefixo `Mesa · `.
@@ -255,9 +261,19 @@ Os endpoints síncronos `/api/ask`, `/api/conversa`, `/api/council`, `/api/chain
 - **Limpar:** backup do `mesa.sqlite` (um por dia, mantém os 7 mais novos, em `data/backups`) e limpeza, só com confirmação, de arquivos antigos em `web/geradas` e `data/clips`.
 - **Aviso: som / mudo:** som e notificação quando um trabalho com mais de 30 s termina.
 
-## Histórico redimensionável
+## Tela e projetos
 
-Entre **Respostas** e **Histórico** há uma alça: arraste, ou foque e use as setas (Shift = passo maior, Home/End = máximo/mínimo); duplo clique ou Enter restaura. Vai de 80 px a 70% da altura e fica lembrada no navegador.
+A barra lateral reúne histórico e seções. Em **Mais → Tema**, escolha Auto, Claro ou Escuro. O navegador guarda a escolha em `mesa.tema`. **Salvar** permite baixar a resposta ou gravá-la na pasta da conversa. Se o arquivo já existir, a Mesa acrescenta um número ao nome.
+
+`GET /api/projetos` retorna `ativo` e `projetos`. Para criar, envie `nome`, `memoria` e `pasta` relativa à raiz. Para editar, inclua `id`. Use `ativar: true` para selecionar ou `arquivado: true` para arquivar. A memória é enviada como contexto à IA. Evite segredos.
+
+## Fila do Claude e do Codex
+
+A fila fica em `data/fila-ias.json`, separada da fila do Cursor. O servidor procura o primeiro pedido elegível quando não há trabalho ativo. Fechar a janela deixa o servidor em funcionamento. Pausar a fila impede novos inícios e preserva o trabalho em execução.
+
+- Para incluir, envie a `POST /api/fila-ias` um objeto como `{"acao":"adicionar","provider":"claude","prompt":"Revise o roteiro"}`. O campo opcional `quando` aceita data ISO 8601 com fuso horário. A fila guarda o projeto ativo e a permissão no envio.
+- Use `id` com `editar`, `subir`, `descer`, `remover`, `pausar` ou `retomar`. Sem ID, pausar e retomar afetam a fila inteira.
+- Após reiniciar, o pedido que estava em execução fica interrompido até ação manual. Em caso de limite, a IA aguarda o horário informado. Sem horário, use **Liberar IA** (`acao: "liberar"` com `provider`).
 
 ## Testes
 

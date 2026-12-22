@@ -4,134 +4,186 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Mesa</title>
+  <link rel="icon" href="/favicon.ico" />
+  <script src="/tema.js"></script>
   <link rel="stylesheet" href="/style.css" />
   <link rel="stylesheet" href="/recursos.css" />
 </head>
 <body>
-  <div class="bench">
-    <header class="bar">
-      <div class="plate">
-        <span class="plate-name" title="Mesa local: roda só neste computador">Mesa</span>
-        <span class="plate-sub">Cursor, Claude e Codex</span>
+  <!-- Ícones: um desenho só para o app inteiro. Uso: <svg class="ico"><use href="#i-nome"/></svg> -->
+  <svg class="sprite" aria-hidden="true" focusable="false">
+    <symbol id="i-menu" viewBox="0 0 20 20"><path d="M3 5.5h14M3 10h14M3 14.5h9"/></symbol>
+    <symbol id="i-mais" viewBox="0 0 20 20"><path d="M10 4v12M4 10h12"/></symbol>
+    <symbol id="i-busca" viewBox="0 0 20 20"><circle cx="9" cy="9" r="5"/><path d="m13 13 4 4"/></symbol>
+    <symbol id="i-fila" viewBox="0 0 20 20"><path d="M3 5h14M3 10h14M3 15h7"/><path d="m13 13 4 2.2-4 2.3z" class="cheio"/></symbol>
+    <symbol id="i-equipe" viewBox="0 0 20 20"><path d="M3 5h7M6 10h9M11 15h6"/><path d="M3 3v4M6 8v4M11 13v4M10 3v4M15 8v4M17 13v4"/></symbol>
+    <symbol id="i-receitas" viewBox="0 0 20 20"><path d="M5 3h10v14H5z"/><path d="M8 7h4M8 10h4M8 13h2"/></symbol>
+    <symbol id="i-galeria" viewBox="0 0 20 20"><path d="M3 4h14v12H3z"/><path d="m3 13 4-4 4 4 2-2 4 4"/><circle cx="13.2" cy="7.6" r="1.2"/></symbol>
+    <symbol id="i-chats" viewBox="0 0 20 20"><path d="M3 4h11v8H8l-3 3v-3H3z"/><path d="M16.5 8v7.5H15V18l-2.5-2.5H10"/></symbol>
+    <symbol id="i-pontos" viewBox="0 0 20 20"><g class="cheio"><circle cx="4.5" cy="10" r="1.5"/><circle cx="10" cy="10" r="1.5"/><circle cx="15.5" cy="10" r="1.5"/></g></symbol>
+    <symbol id="i-anexar" viewBox="0 0 20 20"><path d="m15.5 9-6 6a3.5 3.5 0 0 1-5-5l6.5-6.5a2.4 2.4 0 0 1 3.4 3.4L8 13.3a1.2 1.2 0 0 1-1.7-1.7L12 6"/></symbol>
+    <symbol id="i-enviar" viewBox="0 0 20 20"><path d="M10 16.5v-12M5 9l5-5 5 5"/></symbol>
+    <symbol id="i-copiar" viewBox="0 0 20 20"><path d="M7 7h9v10H7z"/><path d="M13 4.5V3H4v10h1"/></symbol>
+    <symbol id="i-salvar" viewBox="0 0 20 20"><path d="M10 3v9M6 8.5l4 4 4-4M3.5 16.5h13"/></symbol>
+    <symbol id="i-fixar" viewBox="0 0 20 20"><path d="M7 3h6l-.8 5 2.8 3H5l2.8-3zM10 11v6"/></symbol>
+    <symbol id="i-fechar" viewBox="0 0 20 20"><path d="m5 5 10 10M15 5 5 15"/></symbol>
+    <symbol id="i-abre" viewBox="0 0 20 20"><path d="m5.5 8 4.5 4.5L14.5 8"/></symbol>
+    <symbol id="i-voltar" viewBox="0 0 20 20"><path d="M16.5 10h-12M9 5l-5 5 5 5"/></symbol>
+    <symbol id="i-lixo" viewBox="0 0 20 20"><path d="M4 5.5h12M8 5.5V3.5h4v2M5.5 5.5l.7 11h7.6l.7-11M8.5 8.5v5M11.5 8.5v5"/></symbol>
+    <symbol id="i-uso" viewBox="0 0 20 20"><path d="M3 16.5h14M5 14v-4M9 14V5M13 14V8M16 14v-2.5"/></symbol>
+    <symbol id="i-github" viewBox="0 0 20 20"><circle cx="6" cy="4.5" r="1.7"/><circle cx="6" cy="15.5" r="1.7"/><circle cx="14" cy="7" r="1.7"/><path d="M6 6.2v7.6M14 8.7c0 3-4 2.8-7 4"/></symbol>
+    <symbol id="i-plugins" viewBox="0 0 20 20"><path d="M7 3v4M13 3v4M4.5 7h11v3a5.5 5.5 0 0 1-11 0zM10 15.5V18"/></symbol>
+    <symbol id="i-pc" viewBox="0 0 20 20"><path d="M3 4h14v9H3zM7 16.5h6M10 13v3.5"/></symbol>
+    <symbol id="i-limpeza" viewBox="0 0 20 20"><path d="M3 4.5h14v3H3zM4.5 7.5v9h11v-9M8 11h4"/></symbol>
+    <symbol id="i-aviso" viewBox="0 0 20 20"><path d="M5 13.5V9a5 5 0 0 1 10 0v4.5l1.5 1.5h-13zM8.5 17.5h3"/></symbol>
+    <symbol id="i-tema" viewBox="0 0 20 20"><circle cx="10" cy="10" r="6.5"/><path d="M10 3.5a6.5 6.5 0 0 1 0 13z" class="cheio"/></symbol>
+    <symbol id="i-parar" viewBox="0 0 20 20"><path d="M6 6h8v8H6z" class="cheio"/></symbol>
+    <symbol id="i-refazer" viewBox="0 0 20 20"><path d="M15.5 8A6 6 0 1 0 16 11.5M16 4v4h-4"/></symbol>
+    <symbol id="i-juntar" viewBox="0 0 20 20"><path d="M4 3.5v3c0 3 6 3 6 6V17M16 3.5v3c0 3-6 3-6 6M7 14l3 3 3-3"/></symbol>
+    <symbol id="i-alerta" viewBox="0 0 20 20"><path d="M10 3.5 17.5 16.5h-15zM10 8.5v3.5M10 14v.6"/></symbol>
+    <symbol id="i-ok" viewBox="0 0 20 20"><path d="m4 10.5 4 4 8-9"/></symbol>
+    <symbol id="i-arquivo" viewBox="0 0 20 20"><path d="M5 3h6l4 4v10H5zM11 3v4h4"/></symbol>
+    <symbol id="i-relogio" viewBox="0 0 20 20"><circle cx="10" cy="10" r="6.5"/><path d="M10 6v4.3l3 1.7"/></symbol>
+    <symbol id="i-pasta" viewBox="0 0 20 20"><path d="M3 5h5l1.5 2H17v9H3z"/></symbol>
+    <symbol id="i-cima" viewBox="0 0 20 20"><path d="m5.5 12 4.5-4.5 4.5 4.5"/></symbol>
+    <symbol id="i-pausar" viewBox="0 0 20 20"><path d="M7 5v10M13 5v10"/></symbol>
+    <symbol id="i-editar" viewBox="0 0 20 20"><path d="M4 16l.7-3.2L13 4.5 15.5 7l-8.3 8.3z"/></symbol>
+    <symbol id="i-video" viewBox="0 0 20 20"><path d="M3 5h10v10H3zM13 9l4-2.5v7L13 11"/></symbol>
+    <symbol id="i-audio" viewBox="0 0 20 20"><path d="M8 14.5V5l8-1.5V13"/><circle cx="6" cy="14.5" r="2"/><circle cx="14" cy="13" r="2"/></symbol>
+    <symbol id="i-codigo" viewBox="0 0 20 20"><path d="m7 6-4 4 4 4M13 6l4 4-4 4"/></symbol>
+    <symbol id="i-ajustes" viewBox="0 0 20 20"><path d="M3 6h8M15 6h2M3 14h2M9 14h8"/><circle cx="13" cy="6" r="2"/><circle cx="7" cy="14" r="2"/></symbol>
+    <!-- Marca: as duas IAs em cima da mesa -->
+    <symbol id="i-marca" viewBox="0 0 36 28"><circle cx="11" cy="7.5" r="5" class="m-claude"/><path d="M25 1.8 30.7 7.5 25 13.2 19.3 7.5z" class="m-codex"/><path d="M1 14h34v4.5H1zM5 18.5h3.5V27H5zM27.5 18.5H31V27h-3.5z" class="m-mesa"/></symbol>
+  </svg>
+
+  <a class="pular" href="#prompt">Ir para o pedido</a>
+
+  <div class="mesa" id="mesa">
+    <aside class="estante" id="estante" aria-label="Conversas e ferramentas">
+      <div class="marca">
+        <svg class="marca-desenho" aria-hidden="true"><use href="#i-marca"/></svg>
+        <span class="plate-name">Mesa</span>
+        <button type="button" class="b-icone so-gaveta" id="fechar-estante" aria-label="Fechar menu"><svg class="ico"><use href="#i-fechar"/></svg></button>
       </div>
-      <button type="button" id="bar-voltar" class="bar-voltar hidden" title="Voltar às respostas (Esc)">← Respostas</button>
+
+      <button type="button" class="b-novo" id="novo-pedido"><svg class="ico" aria-hidden="true"><use href="#i-mais"/></svg>Novo pedido</button>
+
+      <!-- Encaixe: seletor de projeto (label.projeto > select#projeto). Só entra quando o servidor tiver /api/projetos. -->
+
+      <div class="busca">
+        <svg class="ico" aria-hidden="true"><use href="#i-busca"/></svg>
+        <input id="history-search" type="search" placeholder="Buscar nas conversas" aria-label="Buscar nas conversas" />
+      </div>
+
+      <div class="historico" id="historico" tabindex="-1">
+        <ol id="history" aria-label="Conversas"></ol>
+        <button type="button" class="b-quieto" id="mais-antigas" hidden>Mostrar mais antigas</button>
+      </div>
+
       <nav class="bar-actions" aria-label="Seções">
-        <button type="button" data-house="chats">Chats</button>
-        <button type="button" data-house="fila" id="fila-btn" title="Fila do Cursor: vazia">Fila <span id="fila-count" class="badge hidden"></span></button>
-        <button type="button" data-house="github">GitHub</button>
-        <button type="button" data-house="plugins">Plugins</button>
-        <button type="button" data-house="pc">PC</button>
+        <button type="button" data-house="tarefas"><svg class="ico" aria-hidden="true"><use href="#i-relogio"/></svg>Fila <span id="tarefas-count" hidden></span></button>
+        <button type="button" data-house="agentes" id="agents-toggle"><svg class="ico" aria-hidden="true"><use href="#i-equipe"/></svg>Equipe</button>
+        <button type="button" data-rec="modelos"><svg class="ico" aria-hidden="true"><use href="#i-receitas"/></svg>Receitas</button>
+        <button type="button" data-rec="galeria"><svg class="ico" aria-hidden="true"><use href="#i-galeria"/></svg>Galeria</button>
+        <button type="button" data-house="chats"><svg class="ico" aria-hidden="true"><use href="#i-chats"/></svg>Chats</button>
+        <button type="button" id="mais-btn" data-abre="menu-mais" aria-expanded="false" aria-controls="menu-mais"><svg class="ico" aria-hidden="true"><use href="#i-pontos"/></svg>Mais<span class="ponto" id="mais-ponto" hidden></span></button>
       </nav>
-    </header>
 
-    <aside class="rail">
-      <section class="unit">
-        <h2 class="unit-title">Estado</h2>
-        <div id="lamps" role="status" aria-live="polite"></div>
-      </section>
-
-      <form id="composer" class="unit grow" autocomplete="off">
-        <h2 class="unit-title">Tarefa</h2>
-        <div class="modes" role="tablist" aria-label="Como as IAs trabalham">
-          <button type="button" class="mode is-on" id="mode-ask" role="tab" aria-selected="true" aria-controls="mode-help" data-mode="ask">Uma IA</button>
-          <button type="button" class="mode" id="mode-conversa" role="tab" aria-selected="false" aria-controls="mode-help" tabindex="-1" data-mode="conversa">Conversa</button>
-          <button type="button" class="mode" id="mode-council" role="tab" aria-selected="false" aria-controls="mode-help" tabindex="-1" data-mode="council">Juntas</button>
-          <button type="button" class="mode" id="mode-chain" role="tab" aria-selected="false" aria-controls="mode-help" tabindex="-1" data-mode="chain">Depois</button>
+      <div class="menu menu-mais" id="menu-mais" hidden>
+        <h2>Acompanhar</h2>
+        <button type="button" data-rec="uso"><svg class="ico" aria-hidden="true"><use href="#i-uso"/></svg>Uso e teto<span class="menu-valor" id="uso-valor"></span></button>
+        <button type="button" data-house="fila" id="fila-btn"><svg class="ico" aria-hidden="true"><use href="#i-fila"/></svg>Fila do Cursor<span class="menu-valor" id="fila-count"></span></button>
+        <h2>Ligar a Mesa a</h2>
+        <button type="button" data-house="github"><svg class="ico" aria-hidden="true"><use href="#i-github"/></svg>GitHub</button>
+        <button type="button" data-house="plugins"><svg class="ico" aria-hidden="true"><use href="#i-plugins"/></svg>Plugins e conectores</button>
+        <button type="button" data-house="pc"><svg class="ico" aria-hidden="true"><use href="#i-pc"/></svg>Este computador</button>
+        <h2>Ajustes</h2>
+        <button type="button" data-house="ajustes"><svg class="ico" aria-hidden="true"><use href="#i-ajustes"/></svg>Permissão e reserva</button>
+        <button type="button" data-rec="limpar"><svg class="ico" aria-hidden="true"><use href="#i-limpeza"/></svg>Limpeza e backup<span class="ponto" id="limpar-ponto" hidden></span></button>
+        <button type="button" id="som-btn" role="switch" aria-checked="true"><svg class="ico" aria-hidden="true"><use href="#i-aviso"/></svg>Avisar ao terminar<span class="chave" aria-hidden="true"></span></button>
+        <div class="menu-linha">
+          <svg class="ico" aria-hidden="true"><use href="#i-tema"/></svg><span id="tema-rotulo">Tema</span>
+          <div class="segmentos" id="tema" role="radiogroup" aria-labelledby="tema-rotulo">
+            <button type="button" role="radio" data-tema="auto" aria-checked="true">Auto</button>
+            <button type="button" role="radio" data-tema="light" aria-checked="false" tabindex="-1">Claro</button>
+            <button type="button" role="radio" data-tema="dark" aria-checked="false" tabindex="-1">Escuro</button>
+          </div>
         </div>
-        <p id="mode-help" role="tabpanel">Uma IA responde o pedido.</p>
-
-        <div id="ask-row">
-          <label class="field wide">
-            <span>IA</span>
-            <select id="provider">
-              <option value="auto">Automático</option>
-              <option value="cursor">Cursor</option>
-              <option value="claude">Claude</option>
-              <option value="codex">Codex</option>
-            </select>
-          </label>
-          <label class="field">
-            <span>Modelo</span>
-            <select id="model"></select>
-          </label>
-          <label class="field">
-            <span>Esforço</span>
-            <select id="effort">
-              <option value="">padrão</option>
-              <option value="low">baixo</option>
-              <option value="medium">médio</option>
-              <option value="high">alto</option>
-              <option value="xhigh">muito alto</option>
-              <option value="max">máximo</option>
-              <option value="ultra">ultra</option>
-            </select>
-          </label>
-        </div>
-
-        <div class="row hidden" id="chain-row">
-          <label class="field">
-            <span>Primeiro</span>
-            <select id="first">
-              <option value="cursor">Cursor</option>
-              <option value="claude">Claude</option>
-              <option value="codex">Codex</option>
-            </select>
-          </label>
-          <span class="arrow" aria-hidden="true">→</span>
-          <label class="field">
-            <span>Depois</span>
-            <select id="second">
-              <option value="codex">Codex</option>
-              <option value="claude">Claude</option>
-              <option value="cursor">Cursor</option>
-            </select>
-          </label>
-        </div>
-
-        <div class="field" id="clip-field">
-          <span>Anexos</span>
-        </div>
-
-        <label class="field grow">
-          <span>Pedido <kbd>Ctrl</kbd>+<kbd>Enter</kbd> envia</span>
-          <textarea id="prompt" rows="7" placeholder="Descreva a tarefa…" required></textarea>
-        </label>
-
-        <div class="actions">
-          <button type="submit" id="send">Enviar</button>
-          <button type="button" id="cancel" class="cancel hidden">Cancelar</button>
-          <p id="wait" class="wait hidden" aria-live="polite">Rodando…</p>
-        </div>
-        <p id="rota" class="rota hidden" aria-live="polite"></p>
-      </form>
+      </div>
     </aside>
+    <div class="cortina" id="cortina" hidden></div>
 
-    <main class="main">
-      <section class="pane res">
-        <div class="pane-head">
-          <h2 class="pane-title">Respostas</h2>
-          <button type="button" id="agents-toggle" class="agents-toggle" aria-controls="agents" aria-expanded="false">Agentes</button>
+    <main class="tampo" id="tampo">
+      <header class="cabeca"><div class="cabeca-in">
+        <button type="button" class="b-icone so-gaveta" id="abrir-estante" aria-label="Abrir conversas e ferramentas" aria-expanded="false" aria-controls="estante"><svg class="ico"><use href="#i-menu"/></svg></button>
+        <button type="button" id="bar-voltar" class="b-quieto" hidden><svg class="ico" aria-hidden="true"><use href="#i-voltar"/></svg>Voltar</button>
+        <h1 id="cabeca-titulo"></h1>
+      </div></header>
+      <div class="espera" id="espera" hidden></div>
+
+      <div class="palco" id="palco">
+        <div id="results"></div>
+
+        <div class="doca" id="doca">
+          <form id="composer" autocomplete="off">
+            <div class="em-cima">
+              <div id="lamps" role="group" aria-label="Estado das IAs"></div>
+              <button type="button" id="wait" class="wait" aria-label="Ver pedido em andamento" hidden></button>
+            </div>
+            <div class="recado err" id="pedido-erro" hidden></div>
+            <div class="folha-pedido">
+              <div id="clip-field"></div>
+              <label class="sr-only" for="prompt">Pedido</label>
+              <textarea id="prompt" rows="1" placeholder="Escreva o pedido"></textarea>
+              <div id="equipe-row" class="equipe-row" hidden></div>
+              <div class="ferramentas">
+                <label class="b-ferramenta" id="anexar-btn"><input type="file" multiple class="sr-only" id="anexar-input" aria-label="Anexar arquivos" /><svg class="ico" aria-hidden="true"><use href="#i-anexar"/></svg><span class="some-390">Anexar</span></label>
+                <button type="button" class="b-ferramenta b-quem" id="quem-btn" data-abre="quem" aria-expanded="false" aria-controls="quem">
+                  <span class="quem-marcas" id="quem-marcas" aria-hidden="true"></span>
+                  <span id="quem-nome">Automático</span>
+                  <svg class="ico seta" aria-hidden="true"><use href="#i-abre"/></svg>
+                </button>
+                <p id="rota" class="rota"></p>
+                <div class="actions">
+                  <button type="button" id="resumo-main" class="b-quieto" title="O que já foi feito e o que falta, sem parar a IA" hidden>Resumo até aqui</button>
+                  <button type="button" id="cancel" class="b-quieto" hidden><svg class="ico" aria-hidden="true"><use href="#i-parar"/></svg><span>Cancelar</span></button>
+                  <button type="submit" id="send" class="b-enviar" title="Enviar (Ctrl+Enter)"><span id="send-texto">Enviar</span><svg class="ico" aria-hidden="true"><use href="#i-enviar"/></svg></button>
+                </div>
+              </div>
+            </div>
+
+            <div class="menu quem" id="quem" hidden>
+              <div class="quem-lista" role="radiogroup" aria-label="Quem responde"></div>
+              <div class="quem-ajustes">
+                <div id="ask-row" class="linha-campos">
+                  <select id="provider" class="sr-only" tabindex="-1" aria-hidden="true"><option value="auto">Automático</option><option value="claude">Claude</option><option value="codex">Codex</option><option value="cursor">Cursor</option></select>
+                  <label class="field"><span>Modelo</span><select id="model"></select></label>
+                  <label class="field"><span>Esforço</span><select id="effort"><option value="">padrão</option><option value="low">baixo</option><option value="medium">médio</option><option value="high">alto</option><option value="xhigh">muito alto</option><option value="max">máximo</option><option value="ultra">ultra</option></select></label>
+                </div>
+                <div id="chain-row" class="linha-campos" hidden>
+                  <label class="field"><span>Primeiro</span><select id="first"><option value="claude">Claude</option><option value="codex">Codex</option><option value="cursor">Cursor</option></select></label>
+                  <label class="field"><span>Depois</span><select id="second"><option value="codex">Codex</option><option value="claude">Claude</option><option value="cursor">Cursor</option></select></label>
+                </div>
+                <div id="fio-models" hidden></div>
+                <p id="mode-help"></p>
+              </div>
+            </div>
+          </form>
         </div>
-        <div class="res-body">
-          <div id="results" aria-live="polite"></div>
-          <aside id="agents" class="agents" aria-label="Agentes"></aside>
-        </div>
-      </section>
-      <div id="log-resizer" class="log-resizer" role="separator" aria-orientation="horizontal" tabindex="0"
-        aria-label="Ajustar a altura do histórico" aria-controls="history" title="Arraste para mudar a altura do histórico (duplo clique restaura)"><i></i></div>
-      <section class="pane log">
-        <div class="pane-head">
-          <h2 class="pane-title">Histórico</h2>
-          <input id="history-search" type="search" placeholder="Buscar…" aria-label="Buscar no histórico" />
-          <button type="button" id="refresh">Atualizar</button>
-          <button type="button" id="history-toggle" aria-expanded="true" aria-controls="history" title="Recolher o histórico">▾</button>
-        </div>
-        <ol id="history"></ol>
-      </section>
+
+        <div id="comecos"></div>
+      </div>
     </main>
   </div>
-  <div id="toasts" role="status" aria-live="polite"></div>
+  <button type="button" class="pilula" id="pilula" hidden>Resposta pronta<svg class="ico" aria-hidden="true"><use href="#i-abre"/></svg></button>
+  <div id="toasts"></div>
+  <!-- Única região que o leitor de tela anuncia sozinho. -->
+  <div id="avisos" class="sr-only" role="status" aria-live="polite"></div>
+
+  <script src="/mesa-ui.js"></script>
   <script src="/app.js"></script>
   <script src="/recursos.js"></script>
+  <script src="/projetos.js"></script>
+  <script src="/fila-ias.js"></script>
 </body>
 </html>

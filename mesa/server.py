@@ -20,6 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
+from mesa import projetos, fila_ias, exportar
 from mesa import acesso, casa, catalogo, config, inventario, jobs, ops, permissao, providers, recursos, reserva, store
 
 HOST = "127.0.0.1"
@@ -294,6 +295,12 @@ class Handler(BaseHTTPRequestHandler):
             # `acesso`: esta Mesa pede bilhete (uma versão antiga, ainda no ar, entregava o cookie em GET /).
             self._json(200, {"app": "mesa", "versao": "1.1", "acesso": 1})
             return
+        if path == "/api/projetos":
+            self._json(200, projetos.listar())
+            return
+        if path == "/api/fila-ias":
+            self._json(200, fila_ias.estado())
+            return
         if path == "/api/status":
             self._json(200, providers.status())
             return
@@ -314,7 +321,7 @@ class Handler(BaseHTTPRequestHandler):
                 limit = int(arg("limit", "30"))
             except ValueError:
                 limit = 30
-            self._json(200, {"runs": store.list_runs(limit, q=arg("q") or None)})
+            self._json(200, {"runs": store.list_runs(limit, q=arg("q") or None, projeto_id=arg("projeto_id") or None, antes_de=arg("antes_de") or None)})
             return
         if path == "/api/jobs":
             self._json(200, {"jobs": jobs.list_jobs()})
@@ -487,6 +494,33 @@ class Handler(BaseHTTPRequestHandler):
         self._rotas_post(path, data)
 
     def _rotas_post(self, path: str, data: dict) -> None:
+        if path == "/api/projetos":
+            self._json(200, projetos.salvar(data))
+            return
+        if path == "/api/fila-ias":
+            self._json(200, fila_ias.alterar(data))
+            return
+        if path == "/api/exportar":
+            pasta = None
+            if data.get("destino") == "pasta":
+                if data.get("conversa"):
+                    pasta = projetos.pasta_run(int(str(data["conversa"])))
+                else:
+                    projeto = projetos.selecionar(data.get("projeto_id"))
+                    pasta = projetos._pasta(projeto["pasta"] if projeto else "")
+                pasta.mkdir(parents=True, exist_ok=True)
+            self._json(200, exportar.exportar(data, pasta))
+            return
+        if path == "/api/juntar":
+            origem = int(str(data.get("origem")))
+            run = store.get_run(origem)
+            atual = store.get_run(int(str(data.get("run_id"))))
+            if not atual or not run or (atual.get("raiz") or atual["id"]) != (run.get("raiz") or origem):
+                raise ValueError("Escolha duas respostas da mesma conversa.")
+            pedido = {k: data[k] for k in ("run_id", "alvo", "modelos", "client_id") if k in data}
+            pedido.update(kind="seguir", prompt=ops.pedido_juntar(run))
+            self._json(200, {"job": jobs.start(pedido)})
+            return
         if path == "/api/rota":
             from mesa import router
 
@@ -660,6 +694,7 @@ def serve(port: int = PORT) -> None:
         jobs.recover()  # trabalhos que estavam rodando quando a Mesa caiu viram "interrompidos" no histórico
     except Exception:  # noqa: BLE001
         pass
+    fila_ias.iniciar()
     if sys.stdout:
         comando = "py -3 abrir.py" + ("" if port == PORT else f" --port {port}")
         print(f"Mesa em http://{HOST}:{port}. Para abrir a janela: {comando}", flush=True)

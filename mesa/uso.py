@@ -121,6 +121,7 @@ def resumo(dias: int = 14, hoje: date | None = None) -> dict[str, Any]:
     corte = (datetime.combine(inicio, datetime.min.time()) - timedelta(days=1)).isoformat()
     por_dia: dict[str, dict] = {}
     maiores: list[dict] = []
+    por_projeto = {}
     for row in _runs_desde(corte):
         dia = _dia_local(row["created_at"])
         if dia is None or dia < inicio.isoformat() or dia > hoje.isoformat():
@@ -129,6 +130,7 @@ def resumo(dias: int = 14, hoje: date | None = None) -> dict[str, Any]:
             payload = json.loads(row["payload"])
         except ValueError:
             continue
+        pid = str(payload.get("projeto_id") or 0) if isinstance(payload, dict) else "0"
         for resp in respostas(payload):
             ia = str(resp.get("provider") or "outra")
             custo = resp.get("cost_usd")
@@ -136,6 +138,7 @@ def resumo(dias: int = 14, hoje: date | None = None) -> dict[str, Any]:
             ms = resp.get("ms")
             ms = int(ms) if isinstance(ms, (int, float)) and not isinstance(ms, bool) else 0
             bloco = por_dia.setdefault(dia, {"total": _vazio(), "por_ia": {}})
+            _soma(por_projeto.setdefault(pid, _vazio()), custo, ms, bool(resp.get("ok")))
             _soma(bloco["total"], custo, ms, bool(resp.get("ok")))
             _soma(bloco["por_ia"].setdefault(ia, _vazio()), custo, ms, bool(resp.get("ok")))
             if custo > 0:
@@ -183,7 +186,7 @@ def resumo(dias: int = 14, hoje: date | None = None) -> dict[str, Any]:
     resultado = {
         "hoje": {"dia": hoje.isoformat(), **bloco_hoje["total"], "por_ia": bloco_hoje["por_ia"]},
         "sete_dias": {**total_7, "por_ia": por_ia_7},
-        "periodo": {"dias": dias, "por_ia": por_ia_periodo},
+        "periodo": {"dias": dias, "por_ia": por_ia_periodo, "por_projeto": por_projeto},
         "dias": lista,
         "maiores": maiores[:10],
         "teto": {**limite, "gasto_hoje": round(gasto, 6), "nivel": nivel, "aviso": aviso},

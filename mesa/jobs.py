@@ -12,6 +12,7 @@ from typing import Any
 
 from mesa import casa, config, inventario, ops, orquestra, permissao, procs, providers, resumo, store
 from mesa.providers import Reply
+from mesa import projetos
 
 KINDS = ("ask", "conversa", "council", "chain", "continuar", "seguir", "orquestrar", "refazer_etapa")
 KEEP_FINISHED_S = 600  # terminados aparecem na lista por 10 minutos
@@ -48,6 +49,7 @@ class Job:
         self.id = uuid.uuid4().hex[:12]
         self.kind = kind
         self.prompt = prompt
+        self.projeto = None
         self.status = "running"
         self.started = time.time()
         self.started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -116,6 +118,7 @@ class Job:
                 "id": self.id,
                 "kind": self.kind,
                 "prompt": self.prompt,
+                "projeto_id": (self.projeto or {}).get("id", 0),
                 "status": self.status,
                 "ended": self.ended is not None,
                 "started_at": self.started_at,
@@ -176,6 +179,7 @@ def _vivos_salvar(job: "Job") -> None:
         data[job.id] = {
             "kind": job.kind,
             "prompt": job.prompt,
+            "projeto_id": (job.projeto or {}).get("id", 0),
             "started": job.started,
             "raiz": job.raiz,
             "parent": job.parent,
@@ -264,6 +268,8 @@ def recover(*, background: bool = True) -> list[dict]:
         if not outputs:
             # Caiu antes da primeira resposta (planejando, API sem sessão...): o pedido não some.
             payload["erro"] = RESTART_ERROR + " Nenhuma IA tinha respondido ainda: mande o pedido de novo."
+        if entry.get("projeto_id"):
+            payload["projeto_id"] = entry["projeto_id"]
         if entry.get("plano"):
             payload["plano"] = entry["plano"]
         if entry.get("raiz") is not None:
@@ -466,6 +472,7 @@ def _work(job: Job, data: dict) -> None:
     """Corpo da thread do job. Aconteça o que acontecer, o job termina (nunca fica "running" eterno)
     e o que já foi feito é guardado (no histórico; se nem isso der, fica em jobs-vivos.json)."""
     status, run, error = "error", None, "Falha interna: o trabalho parou sem resposta."
+    contexto_projeto = projetos.atual.set(job.projeto)
     guardar = False  # True: houve falha e o parcial ainda precisa ir para o histórico
     try:
         token = procs.bind(job.id)
@@ -492,6 +499,7 @@ def _work(job: Job, data: dict) -> None:
         error = error or f"Falha interna: {exc}"
         guardar = True
     finally:
+        projetos.atual.reset(contexto_projeto)
         precisa_vivos = guardar and run is None and bool(job.outputs)
         try:
             procs.forget(job.id)
@@ -550,6 +558,14 @@ def start(data: dict) -> dict:
     prompt = _validate(kind, data)
     _prune()
     job = Job(kind, prompt)
+    origem = data.get("run_id") if kind in ("seguir", "orquestrar", "refazer_etapa", "juntar") else None
+    if origem:
+        base = store.get_run(int(origem))
+        if not base:
+            raise ValueError("Conversa de origem não encontrada.")
+        job.projeto = projetos.selecionar(base.get("projeto_id", 0), continuar=True)
+    else:
+        job.projeto = projetos.selecionar(data.get("projeto_id"))
     job.permissao = modo
     if kind == "continuar":
         job.modo = data.get("modo")
@@ -571,7 +587,7 @@ def start(data: dict) -> dict:
             if seen and seen[0] in _jobs:  # dois pedidos iguais chegaram juntos: o segundo pega o primeiro
                 return _jobs[seen[0]].as_dict()
         rodando = sum(1 for item in _jobs.values() if item.ended is None)
-        if rodando >= MAX_ATIVOS:
+        if rodando >= MAX_ATIVOS or (data.get("_fila_ia") and rodando):
             raise ValueError(LOTADO.format(n=rodando))
         if client_id:
             _client_ids[client_id] = (job.id, time.time())
@@ -594,7 +610,9 @@ def get(job_id: str) -> dict:
         job = _jobs.get(job_id)
     if not job:
         raise KeyError(job_id)
-    return job.as_dict()
+    dados = job.as_dict()
+    dados["parcial"] = {} if dados["ended"] else limpar_texto(procs.parcial(job_id))
+    return dados
 
 
 def cancel(job_id: str) -> dict:

@@ -241,6 +241,36 @@ class Live:
         self.started = time.time()
         self.stdout: list[str] = []
         self.last = time.time()
+        self.texto = ""
+
+    def receber(self, line: str) -> bool:
+        """Só os blocos públicos alimentam a prévia. No Claude, retenha apenas o resultado final."""
+        import json
+        claude = self.meta.get("stream_claude")
+        if not claude and (self.meta.get("provider") != "codex" or "item.completed" not in line):
+            return True
+        try:
+            obj = json.loads(line)
+        except (ValueError, RecursionError):
+            return not claude
+        if not isinstance(obj, dict) or obj.get("parent_tool_use_id"):
+            return not claude
+        if claude:
+            if obj.get("type") == "result":
+                self.stdout.clear()
+                return True
+            event = obj.get("event")
+            if (obj.get("type") == "stream_event" and isinstance(event, dict)
+                    and event.get("type") == "content_block_delta"):
+                delta = event.get("delta")
+                if isinstance(delta, dict) and delta.get("type") == "text_delta" and isinstance(delta.get("text"), str):
+                    self.texto = (self.texto + delta["text"])[-20000:]
+            return False
+        item = obj.get("item")
+        if (obj.get("type") == "item.completed" and isinstance(item, dict)
+                and item.get("type") in ("agent_message", "assistant_message") and isinstance(item.get("text"), str)):
+            self.texto = item["text"][-20000:]
+        return True
 
     def snapshot(self) -> dict:
         return {**self.meta, "started": self.started, "stdout": "".join(self.stdout)}
@@ -276,6 +306,12 @@ def _thread_from_line(line: str) -> str | None:
     return None
 
 
+def parcial(job_id: str) -> dict[str, str]:
+    with _lock:
+        return {s.meta["provider"]: s.texto for s in _live.get(job_id, ())
+                if s.texto and s.meta.get("provider") in ("claude", "codex")}
+
+
 def live(job_id: str) -> list[dict]:
     """O que está rodando agora no job (meta + saída parcial). Não interrompe nada."""
     with _lock:
@@ -286,10 +322,11 @@ def live(job_id: str) -> list[dict]:
 def _reader(stream, sink: list[str], state: Live | None, job_id: str | None = None) -> None:
     try:
         for line in iter(stream.readline, ""):
-            sink.append(line)
+            if state is None or sink is not state.stdout or state.receber(line):
+                sink.append(line)
             if state is not None:
                 state.last = time.time()
-                if not state.meta.get("session_id"):
+                if sink is state.stdout and not state.meta.get("session_id"):
                     thread = _thread_from_line(line)
                     if thread:
                         state.meta["session_id"] = thread
@@ -388,7 +425,11 @@ def run(
     expired = False
     try:
         while proc.poll() is None:
-            time.sleep(0.2)
+            try:
+                proc.wait(timeout=0.2)
+                break
+            except subprocess.TimeoutExpired:
+                pass
             now = time.time()
             if watch is not None:
                 try:

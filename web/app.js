@@ -35,47 +35,68 @@ async function api(url, { method = "GET", json } = {}) {
     data = {};
   }
   if (!response.ok) {
-    if (response.status === 401) {
-      sessaoExpirada();
-      const expired = new Error("Sessão expirada — recarregue a página.");
-      expired.status = 401;
-      throw expired;
-    }
-    const failure = new Error(data.error || `Falha (${response.status})`);
+    if (response.status === 401) sessaoExpirada();
+    const failure = new Error(response.status === 401 ? "A Mesa foi reiniciada." : data.error || `Falha (${response.status})`);
     failure.status = response.status;
     throw failure;
   }
   return data;
 }
 
+/* A Mesa reiniciou e esta janela perdeu o acesso: para os relógios e as consultas e explica o que fazer. */
 let sessaoAviso = null;
 
 function sessaoExpirada() {
   if (sessaoAviso) return;
   sessaoAviso = el("div", "sessao-banner");
   sessaoAviso.setAttribute("role", "alert");
-  sessaoAviso.append(el("span", "", "Sessão expirada — recarregue a página."));
-  const again = el("button", "", "Recarregar");
-  again.type = "button";
-  again.addEventListener("click", () => location.reload());
-  sessaoAviso.append(again);
+  sessaoAviso.append(
+    el("span", "", "A Mesa foi reiniciada. Abra de novo pelo atalho para continuar. O que já estava pronto ficou no histórico."),
+    button("Recarregar", () => location.reload()),
+  );
   document.body.append(sessaoAviso);
+  for (const quem of [main, thread]) {
+    if (quem.watcher) quem.watcher.stop();
+    quem.watcher = null;
+    quem.busy = false;
+  }
+  $$(".card.pending", results).forEach((card) => {
+    card.classList.remove("pending");
+    $(".papel", card).replaceChildren(recado("alerta", "Não dá para acompanhar daqui.", "A Mesa foi reiniciada enquanto este pedido rodava.", "neutro"));
+  });
+  pintarPedido();
 }
 
-/* Aviso curto no canto (no lugar de alert, que trava a página e o acompanhamento dos trabalhos). */
-function toast(message, { bad = true, ms = 8000 } = {}) {
-  const box = document.getElementById("toasts");
-  if (!box) return;
+/* O leitor de tela só ouve esta linha. O texto ao vivo e os cartões não são anunciados. */
+let anuncioTimer = null;
+
+function anunciar(texto) {
+  const linha = $("#avisos");
+  linha.textContent = "";
+  clearTimeout(anuncioTimer);
+  anuncioTimer = setTimeout(() => (linha.textContent = texto), 60);
+}
+
+/* Aviso curto embaixo (no lugar de alert, que trava a página e o acompanhamento dos trabalhos). */
+function toast(message, { bad = true, ms = bad ? 8000 : 3500, acao = null } = {}) {
+  const box = $("#toasts");
+  const texto = String(message || "Algo deu errado.");
   const item = el("div", `toast${bad ? " is-bad" : ""}`);
-  item.append(el("span", "", String(message || "Algo deu errado.")));
-  const close = el("button", "", "×");
-  close.type = "button";
-  close.setAttribute("aria-label", "Fechar aviso");
-  close.addEventListener("click", () => item.remove());
-  item.append(close);
+  if (bad) item.append(svg("alerta"));
+  item.append(el("span", "", texto));
+  if (acao) {
+    item.append(
+      button(acao[0], () => {
+        item.remove();
+        acao[1]();
+      }, "toast-acao"),
+    );
+  }
+  item.append(bIcone("fechar", "Fechar aviso", () => item.remove()));
   box.append(item);
   while (box.children.length > 3) box.firstChild.remove();
   setTimeout(() => item.remove(), ms);
+  anunciar(texto);
 }
 
 window.addEventListener("unhandledrejection", (event) => {
@@ -84,36 +105,55 @@ window.addEventListener("unhandledrejection", (event) => {
   toast(`Algo deu errado: ${(reason && reason.message) || "erro sem detalhe"}`);
 });
 
-/* Confirmação no mesmo diálogo bonito de apagar. Resolve true/false. */
-function confirmar({ titulo, texto, codigo, ok = "Confirmar", perigo = false }) {
+/* Janela nativa (<dialog>): prende o foco, Esc fecha só a de cima e o foco volta para onde estava.
+ * `montar(fechar)` devolve o conteúdo. A promessa resolve com o valor passado a fechar (Esc = null). */
+function janela(titulo, montar, { classe = "", focar } = {}) {
   return new Promise((resolve) => {
-    const before = document.activeElement;
-    const dialog = el("dialog", "apagar-dialog");
+    const antes = document.activeElement;
+    const dialog = el("dialog", classe);
     dialog.setAttribute("aria-label", titulo);
-    dialog.append(el("strong", "", titulo));
-    if (texto) dialog.append(el("p", "", texto));
-    if (codigo) dialog.append(el("pre", "", codigo));
-    let closed = false;
-    const done = (value) => {
-      if (closed) return;
-      closed = true;
+    let fechada = false;
+    const fechar = (valor = null) => {
+      if (fechada) return;
+      fechada = true;
       dialog.close();
       dialog.remove();
-      if (before && before.isConnected && before.focus) before.focus();
-      resolve(value);
+      if (antes && antes.isConnected && antes.focus) antes.focus();
+      resolve(valor);
     };
-    const actions = el("div", "apagar-acoes");
-    const cancel = button("Cancelar", () => done(false));
-    actions.append(button(ok, () => done(true), perigo ? "danger" : ""), cancel);
-    dialog.append(actions);
+    const topo = el("div", "dlg-topo");
+    topo.append(el("h2", "", titulo), bIcone("fechar", "Fechar", () => fechar()));
+    dialog.append(topo, ...montar(fechar));
     dialog.addEventListener("cancel", (event) => {
       event.preventDefault();
-      done(false);
+      fechar();
+    });
+    dialog.addEventListener("mousedown", (event) => {
+      const r = dialog.getBoundingClientRect();
+      const fora = event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom;
+      if (event.target === dialog && fora) fechar();
     });
     document.body.append(dialog);
     dialog.showModal();
-    cancel.focus();
+    const alvo = focar && $(focar, dialog);
+    if (alvo) alvo.focus();
   });
+}
+
+/* Resolve true/false. O foco começa em Cancelar. */
+function confirmar({ titulo, texto, codigo, ok = "Confirmar", perigo = false, cancelar = "Cancelar" }) {
+  return janela(
+    titulo,
+    (fechar) => {
+      const partes = [];
+      if (texto) partes.push(el("p", "", texto));
+      if (codigo) partes.push(el("pre", "", codigo));
+      const acoes = el("div", "dlg-acoes");
+      acoes.append(button(cancelar, () => fechar(false), "b-linha dlg-cancelar"), button(ok, () => fechar(true), `b-cheio dlg-ok${perigo ? " b-apagar" : ""}`));
+      return [...partes, acoes];
+    },
+    { focar: ".dlg-cancelar" },
+  ).then(Boolean);
 }
 
 function el(tag, className, text) {
@@ -127,6 +167,52 @@ function button(label, onClick, className = "") {
   const node = el("button", className, label);
   node.type = "button";
   node.addEventListener("click", onClick);
+  return node;
+}
+
+/* Ícone do conjunto da página (index.html). `nome` é sempre fixo no código, nunca vem de dados. */
+function svg(nome, extra = "") {
+  const caixa = document.createElement("template");
+  caixa.innerHTML = MesaUI.ico(nome, extra);
+  return caixa.content.firstChild;
+}
+
+function fig(ia, extra = "") {
+  const node = el("i", `fig ${["claude", "codex"].includes(ia) ? ia : "cursor"} ${extra}`.trim());
+  node.setAttribute("aria-hidden", "true");
+  return node;
+}
+
+function figs(ias) {
+  const caixa = el("span", "quem-marcas");
+  caixa.setAttribute("aria-hidden", "true");
+  caixa.append(...ias.map((ia) => fig(ia)));
+  return caixa;
+}
+
+/* Botão só com ícone: o rótulo vira o nome para o leitor de tela e a dica do mouse. */
+function bIcone(icone, rotulo, onClick, classe = "") {
+  const node = button("", onClick, `b-icone ${classe}`.trim());
+  node.append(svg(icone));
+  node.title = rotulo;
+  node.setAttribute("aria-label", rotulo);
+  return node;
+}
+
+/* Botão com ícone e texto. O texto fica em .rotulo para poder mudar sem apagar o ícone. */
+function bTexto(icone, rotulo, onClick, classe = "b-quieto") {
+  const node = button("", onClick, classe);
+  if (icone) node.append(svg(icone));
+  node.append(el("span", "rotulo", rotulo));
+  return node;
+}
+
+function recado(icone, titulo, texto, classe = "") {
+  const node = el("div", `recado ${classe}`.trim());
+  const corpo = el("div");
+  corpo.append(el("strong", "", titulo));
+  if (texto) corpo.append(el("span", "", texto));
+  node.append(svg(icone), corpo);
   return node;
 }
 
@@ -195,7 +281,7 @@ async function withSendLock(key, fn) {
 
 function startJob(body, lockKey) {
   const client_id = body.client_id || (lockKey && sendClientIds.get(lockKey)) || newClientId();
-  return api("/api/jobs", { method: "POST", json: { ...body, client_id } });
+  return api(body.origem ? "/api/juntar" : "/api/jobs", { method: "POST", json: { projeto_id: window.projetoAtivo?.(), ...body, client_id } });
 }
 
 /* ---------- navegação: resposta atrasada de uma seção antiga não pinta por cima da atual ---------- */
@@ -219,29 +305,20 @@ function readDraft(key) {
 
 function saveDraft(key, value) {
   clearTimeout(draftTimers[key]);
-  draftTimers[key] = setTimeout(() => {
-    try {
-      if (value) localStorage.setItem(DRAFT_PREFIX + key, value);
-      else localStorage.removeItem(DRAFT_PREFIX + key);
-    } catch (error) {
-      /* armazenamento bloqueado */
-    }
-  }, 400);
+  draftTimers[key] = setTimeout(() => gravarRascunho(key, value), 400);
 }
 
-function clearDraft(key) {
+function gravarRascunho(key, value) {
   clearTimeout(draftTimers[key]);
   try {
-    localStorage.removeItem(DRAFT_PREFIX + key);
+    if (value) localStorage.setItem(DRAFT_PREFIX + key, value);
+    else localStorage.removeItem(DRAFT_PREFIX + key);
   } catch (error) {
     /* armazenamento bloqueado */
   }
 }
 
-function keepDraft(textarea, key) {
-  if (!textarea.value) textarea.value = readDraft(key);
-  textarea.addEventListener("input", () => saveDraft(key, textarea.value));
-}
+const clearDraft = (key) => gravarRascunho(key, "");
 
 async function copyText(text, trigger) {
   try {
@@ -260,16 +337,36 @@ async function copyText(text, trigger) {
     }
     area.remove();
   }
-  if (trigger) {
-    const before = trigger.textContent;
-    trigger.textContent = "Copiado";
-    trigger.classList.add("is-done");
-    setTimeout(() => {
-      trigger.textContent = before;
-      trigger.classList.remove("is-done");
-    }, 1400);
-  }
+  anunciar("Copiado.");
+  if (!trigger || trigger.dataset.copiado) return;
+  const alvo = $(".rotulo", trigger) || trigger;
+  const before = alvo.textContent;
+  trigger.dataset.copiado = "1";
+  alvo.textContent = "Copiado";
+  setTimeout(() => {
+    alvo.textContent = before;
+    delete trigger.dataset.copiado;
+  }, 1400);
 }
+
+/* ---------- partes fixas da tela ---------- */
+
+const results = $("#results");
+const palco = $("#palco");
+const tampo = $("#tampo");
+const form = $("#composer");
+const promptBox = $("#prompt");
+const wait = $("#wait");
+const send = $("#send");
+const cancelButton = $("#cancel");
+const resumoMainButton = $("#resumo-main");
+const ajustarAltura = MesaUI.crescer(promptBox);
+
+/* Pedido que começa conversa (main) e continuação da conversa aberta (thread): cada um com o seu trabalho. */
+const main = { job: null, watcher: null, busy: false, showing: false, cancelando: false, baseMs: 0, baseAt: 0, vista: null, nota: "" };
+const thread = { raiz: null, lastId: null, runs: [], alvo: "claude", ctx: null, corpo: null, margem: null, job: null, watcher: null, busy: false, cancelando: false, baseMs: 0, baseAt: 0, vista: null, nota: "" };
+const decorrido = (quem) => quem.baseMs + (quem.baseAt ? Date.now() - quem.baseAt : 0);
+const marcarTempo = (quem, ms) => Object.assign(quem, { baseMs: ms || 0, baseAt: Date.now() });
 
 /* ---------- preferências ---------- */
 
@@ -306,8 +403,8 @@ function setSelect(select, value) {
 /* ---------- modelos ---------- */
 
 const fallbackModels = {
-  auto: [["", "eu escolho"]],
-  cursor: [["grok-4.7", "Grok 4.7 · este chat"]],
+  auto: [["", "a Mesa escolhe"]],
+  cursor: [["grok-4.7", "Grok 4.7"]],
   claude: [
     ["claude-haiku-5-5", "Haiku 5.5"],
     ["claude-sonnet-5-5", "Sonnet 5.5"],
@@ -359,43 +456,68 @@ async function loadModels() {
   }
 }
 
+const nomeModelo = (id) => MesaUI.nomeModelo(id, catalogs || {});
+const modeloEsforco = (model, effort) => [nomeModelo(model), effort ? `esforço ${MesaUI.nomeEsforco(effort)}` : ""].filter(Boolean).join(", ");
+
 /* ---------- estado das IAs ---------- */
 
 const lamps = $("#lamps");
+let ias = null; // {claude: {available, limite, …}, …}; null enquanto não se sabe
 
-function renderLamps(providers) {
-  const sig = JSON.stringify(providers.map((item) => [item.id, item.label, item.available, item.detail]));
+const disponivel = (ia) => !ias || Boolean(ias[ia] && ias[ia].available);
+const semIA = () => Boolean(ias) && !disponivel("claude") && !disponivel("codex");
+const noLimite = (ia) => (ias && ias[ia] && ias[ia].limite && ias[ia].limite.ativo ? ias[ia].limite : null);
+
+/* Só diz "trabalhando" quando a tela sabe qual IA está com o pedido. */
+function iasTrabalhando() {
+  const nomes = new Set();
+  for (const quem of [main, thread]) {
+    if (quem.busy && quem.vista) quem.vista.pendentes.forEach((p) => nomes.add(p.ia));
+    if (quem.busy && quem.job) (quem.job.plano || []).forEach((t) => t.estado === "trabalhando" && nomes.add(t.provider));
+  }
+  return nomes;
+}
+
+function renderLamps() {
+  if (!ias) return;
+  const ocupadas = iasTrabalhando();
+  const lista = ["claude", "codex", ...(ias.grok && ias.grok.available ? ["grok"] : [])].filter((id) => ias[id]);
+  const estado = (id) => {
+    if (!ias[id].available) return ["não encontrado", "is-bad"];
+    const limite = noLimite(id);
+    if (limite) return [limite.libera_em ? `volta ${quandoVolta(limite.libera_em)}` : "no limite", "is-limite"];
+    return [ocupadas.has(id) ? "trabalhando" : "livre", ""];
+  };
+  const sig = JSON.stringify(lista.map((id) => [id, ias[id].detail, ...estado(id)]));
   if (lamps.dataset.sig === sig) return; // nada mudou: não redesenha
   lamps.dataset.sig = sig;
-  lamps.innerHTML = "";
-  for (const item of providers) {
-    // O Grok é opcional: sem ele, vira uma ficha cinza discreta, sem cara de erro.
-    const opcional = item.id === "grok" && !item.available;
-    const quebrada = !item.available && !opcional;
-    const node = el("article", `lamp${opcional ? " is-opt" : ""}${quebrada ? " is-bad" : ""}`);
-    node.title = item.detail || "";
-    if (opcional) node.tabIndex = 0;
-    const text = el("div");
-    text.append(el("strong", "", item.label));
-    if (opcional) text.append(el("span", "lamp-opt", "opcional"));
-    if (quebrada) text.append(el("span", "lamp-detail", item.detail || "indisponível"));
-    else text.append(el("span", "sr-only", ` ${item.detail || ""}`));
-    node.append(el("div", `dot ${item.available ? "on" : ""}`), text);
-    lamps.appendChild(node);
-  }
+  lamps.replaceChildren(
+    ...lista.map((id) => {
+      const [texto, classe] = estado(id);
+      const node = el("div", `lamp ${classe}`.trim());
+      node.title = ias[id].detail || "";
+      node.append(fig(id, classe ? "vazia" : ""), el("strong", "", label(id)), el("span", "", texto));
+      return node;
+    }),
+  );
 }
 
 async function loadStatus() {
+  const antes = semIA();
   try {
     const data = await api("/api/status");
-    renderLamps(data.providers || []);
+    ias = Object.fromEntries((data.providers || []).map((item) => [item.id, item]));
+    renderLamps();
   } catch (error) {
+    if (error.status === 401) return;
     delete lamps.dataset.sig;
-    lamps.innerHTML = `<p class="err">${escapeHtml(error.message)}</p>`;
+    lamps.replaceChildren(el("span", "lamp err-texto", error.message));
   }
+  if (antes !== semIA() && tela === "inicio") pintarInicio();
+  pintarPedido();
 }
 
-/* ---------- markdown seguro ---------- */
+/* ---------- markdown seguro: escapa o HTML antes de tudo ---------- */
 
 function renderInline(escaped) {
   const keep = [];
@@ -417,75 +539,150 @@ function renderInline(escaped) {
 
 function renderMarkdown(source) {
   const blocks = [];
-  const raw = String(source ?? "").replace(/\r\n?/g, "\n");
-  const withBlocks = raw.replace(/```[^\n`]*\n?([\s\S]*?)(?:```|$)/g, (match, code) => {
-    blocks.push(`<pre class="md-code"><code>${escapeHtml(code.replace(/\n$/, ""))}</code></pre>`);
-    return `\n\u0000${blocks.length - 1}\u0000\n`;
+  // \u0000 e \u0001 são marcadores internos: não podem vir do texto da IA.
+  const raw = String(source ?? "").replace(/\r\n?/g, "\n").replace(/[\u0000\u0001]/g, "");
+  const withBlocks = raw.replace(/^([ \t]*)```[^\n`]*\n([\s\S]*?)(?:^[ \t]*```[ \t]*$|$(?![\s\S]))/gm, (match, recuo, code) => {
+    const limpo = recuo ? code.replace(new RegExp(`^[ \\t]{0,${recuo.length}}`, "gm"), "") : code;
+    blocks.push(
+      `<div class="codigo"><pre class="md-code" tabindex="0"><code>${escapeHtml(limpo.replace(/\n$/, ""))}</code></pre>` +
+        `<button type="button" class="copiar-codigo"><span class="rotulo">Copiar código</span></button></div>`,
+    );
+    return `\u0000${blocks.length - 1}\u0000`;
   });
-  const lines = escapeHtml(withBlocks).split("\n");
+  return blocosMd(escapeHtml(withBlocks).split("\n"), blocks);
+}
+
+const celulasMd = (line) => line.trim().replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map((cell) => cell.trim().replaceAll("\\|", "|"));
+const ehTabela = (lines, i) => lines[i].includes("|") && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(lines[i + 1] || "") && (lines[i + 1] || "").includes("-") && celulasMd(lines[i]).length === celulasMd(lines[i + 1]).length;
+
+/* Recebe linhas já escapadas. `>` vira `&gt;` no começo da citação. */
+function blocosMd(lines, blocks) {
   const out = [];
   let paragraph = [];
-  let list = null;
+  let list = null; // {tag, start, items: [{texto, sub}]}
 
   const flushParagraph = () => {
     if (paragraph.length) out.push(`<p>${paragraph.map(renderInline).join("<br>")}</p>`);
     paragraph = [];
   };
+  const listaHtml = (l) =>
+    `<${l.tag}${l.tag === "ol" && l.start !== 1 ? ` start="${l.start}"` : ""}>${l.items
+      .map((item) => `<li>${renderInline(item.texto)}${item.extra || ""}${item.sub ? listaHtml(item.sub) : ""}</li>`)
+      .join("")}</${l.tag}>`;
   const flushList = () => {
-    if (list) out.push(`<${list.tag}>${list.items.map((item) => `<li>${renderInline(item)}</li>`).join("")}</${list.tag}>`);
+    if (list) out.push(listaHtml(list));
     list = null;
   };
+  const flush = () => {
+    flushParagraph();
+    flushList();
+  };
 
-  for (const line of lines) {
-    const block = line.match(/^\u0000(\d+)\u0000$/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const block = line.match(/^\u0000(\d+)\u0000\s*$/);
     if (block) {
-      flushParagraph();
-      flushList();
-      out.push(blocks[Number(block[1])]);
+      if (list && !paragraph.length && /^\s+/.test(lines[i + 1] || "")) list.items.at(-1).extra = (list.items.at(-1).extra || "") + blocks[Number(block[1])];
+      else {
+        flush();
+        out.push(blocks[Number(block[1])]);
+      }
       continue;
     }
     if (!line.trim()) {
       flushParagraph();
-      flushList();
+      // Linha em branco entre itens não quebra a lista (senão "1." recomeça a cada item).
+      const proxima = lines.slice(i + 1).find((item) => item.trim()) || "";
+      if (!/^\s*([-*•]|\d+[.)])\s+/.test(proxima)) flushList();
       continue;
     }
-    const heading = line.match(/^(#{1,4})\s+(.*)$/);
+    const heading = line.match(/^(#{1,6})\s+(.*)$/);
     if (heading) {
-      flushParagraph();
-      flushList();
-      const level = heading[1].length + 2;
+      flush();
+      const level = Math.min(6, heading[1].length + 2);
       out.push(`<h${level} class="md-h">${renderInline(heading[2])}</h${level}>`);
       continue;
     }
-    const bullet = line.match(/^\s*[-*•]\s+(.*)$/);
-    const number = line.match(/^\s*\d+[.)]\s+(.*)$/);
-    if (bullet || number) {
-      flushParagraph();
-      const tag = bullet ? "ul" : "ol";
-      if (!list || list.tag !== tag) {
-        flushList();
-        list = { tag, items: [] };
-      }
-      list.items.push((bullet || number)[1]);
+    if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
+      flush();
+      out.push("<hr>");
       continue;
     }
-    if (/^\s*(-{3,}|\*{3,})\s*$/.test(line)) {
+    if (/^\s*&gt;/.test(line)) {
+      flush();
+      const dentro = [];
+      while (i < lines.length && /^\s*&gt;/.test(lines[i])) dentro.push(lines[i++].replace(/^\s*&gt; ?/, ""));
+      i -= 1;
+      out.push(`<blockquote>${blocosMd(dentro, blocks)}</blockquote>`);
+      continue;
+    }
+    if (ehTabela(lines, i)) {
+      flush();
+      const cabeca = celulasMd(line);
+      const linhas = [];
+      i += 2;
+      while (i < lines.length && lines[i].includes("|") && lines[i].trim()) linhas.push(celulasMd(lines[i++]));
+      i -= 1;
+      const fila = (cells, tag) => `<tr>${cabeca.map((_, n) => `<${tag}>${renderInline(cells[n] || "")}</${tag}>`).join("")}</tr>`;
+      out.push(`<div class="tabela" tabindex="0" role="region" aria-label="Tabela"><table><thead>${fila(cabeca, "th")}</thead><tbody>${linhas.map((l) => fila(l, "td")).join("")}</tbody></table></div>`);
+      continue;
+    }
+    const itemLista = line.match(/^(\s*)([-*•]|(\d+)[.)])\s+(.*)$/);
+    if (itemLista) {
       flushParagraph();
-      flushList();
-      out.push("<hr>");
+      const tag = itemLista[3] ? "ol" : "ul";
+      const nova = { tag, start: Number(itemLista[3] || 1), items: [] };
+      const item = { texto: itemLista[4].replace(/^\[([ xX])\]\s/, (m, x) => (x === " " ? "☐ " : "☑ ")) };
+      const recuada = itemLista[1].replaceAll("\t", "    ").length >= 2;
+      if (list && recuada) {
+        const pai = list.items.at(-1);
+        if (!pai.sub || pai.sub.tag !== tag) pai.sub = pai.sub ? { ...pai.sub } : nova;
+        pai.sub.items.push(item);
+        continue;
+      }
+      if (!list || list.tag !== tag) {
+        flushList();
+        list = nova;
+      }
+      list.items.push(item);
+      continue;
+    }
+    if (list && /^\s{2,}\S/.test(line)) {
+      const pai = list.items.at(-1);
+      const alvo = pai.sub ? pai.sub.items.at(-1) : pai;
+      alvo.texto += ` ${line.trim()}`; // continuação do mesmo item
       continue;
     }
     flushList();
     paragraph.push(line);
   }
-  flushParagraph();
-  flushList();
+  flush();
   return out.join("");
 }
 
-/* ---------- cartões de resposta ---------- */
+/* Resposta em texto simples, para o .txt: tira só as marcas, não o conteúdo. */
+function semMarcas(texto) {
+  return String(texto || "")
+    .replace(/^\s*```[^\n]*$\n?/gm, "")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/\*\*([^*\n]+)\*\*/g, "$1")
+    .replace(/`([^`\n]+)`/g, "$1")
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, "$1 ($2)")
+    .replace(/^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$\n?/gm, "");
+}
 
-const results = $("#results");
+function mdNode(texto, classe = "") {
+  const node = el("div", `md ${classe}`.trim());
+  node.innerHTML = renderMarkdown(texto);
+  return node;
+}
+
+document.addEventListener("click", (event) => {
+  const botao = event.target.closest && event.target.closest(".copiar-codigo");
+  if (botao) copyText($("code", botao.parentElement).textContent, botao);
+});
+
+/* ---------- escolhas de modelo e esforço ---------- */
 
 const EFFORT_OPTIONS = [
   ["", "padrão"],
@@ -496,9 +693,9 @@ const EFFORT_OPTIONS = [
   ["max", "máximo"],
 ];
 
-function effortSelect(value, className = "") {
+function effortSelect(value, className = "campo", nome = "") {
   const select = el("select", className);
-  select.setAttribute("aria-label", "Esforço");
+  select.setAttribute("aria-label", nome ? `Esforço de ${nome}` : "Esforço");
   for (const [key, name] of EFFORT_OPTIONS) {
     const option = el("option", "", name);
     option.value = key;
@@ -508,12 +705,12 @@ function effortSelect(value, className = "") {
   return select;
 }
 
-function modelSelect(provider, value, className = "") {
+function modelSelect(provider, value, className = "campo", nome = "") {
   const select = el("select", className);
-  select.setAttribute("aria-label", `Modelo do ${label(provider)}`);
+  select.setAttribute("aria-label", `Modelo de ${nome || label(provider)}`);
   fillModelSelect(select, provider, value || undefined);
   if (value && ![...select.options].some((option) => option.value === value)) {
-    const option = el("option", "", value);
+    const option = el("option", "", nomeModelo(value));
     option.value = value;
     select.prepend(option);
     select.value = value;
@@ -551,32 +748,209 @@ function horaLibera(iso) {
   return date.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
 }
 
-function assumiuNota(item) {
-  const de = item && item.assumiu_de;
-  if (!de || !de.provider) return null;
-  const hora = horaLibera(de.libera_em);
-  const note = el(
-    "p",
-    "assumiu",
-    `${label(de.provider)} atingiu o limite${hora ? ` (libera às ${hora})` : ""} → ${label(item.provider)} assumiu`,
-  );
-  if (Array.isArray(de.avisos) && de.avisos.length) note.append(el("small", "", de.avisos.join(" ")));
-  return note;
+/* "às 18:40", "amanhã às 09:00" ou "em 24/12 às 09:00". */
+function quandoVolta(iso) {
+  const hora = horaLibera(iso);
+  if (!hora) return "";
+  const data = new Date(iso);
+  const dia = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const falta = Math.round((dia(data) - dia(new Date())) / 86400000);
+  if (falta <= 0) return `às ${hora}`;
+  return falta === 1 ? `amanhã às ${hora}` : `em ${data.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" })} às ${hora}`;
 }
 
-function title(op) {
-  return (
-    {
-      conversa: "Conversa",
-      council: "Juntas",
-      chain: "Depois",
-      dispatch: "Divisão",
-      continuar: "Continuação",
-      seguir: "Seguimento",
-      orquestrar: "Equipe",
-    }[op] || "Resposta"
-  );
+const NOME_OP = { conversa: "Conversa", council: "Juntas", chain: "Uma depois da outra", dispatch: "Divisão", continuar: "Continuação", seguir: "Continuação", orquestrar: "Equipe", refazer_etapa: "Equipe" };
+const title = (op) => NOME_OP[op] || "Resposta";
+
+/* ---------- telas: início, trabalho em andamento, conversa ou seção ---------- */
+
+let tela = ""; // "inicio" | "trabalho" | "conversa" | "casa"
+let rolou = false; // a pessoa rolou por conta própria desde que esta tela abriu
+
+function mudarTela(nome, { titulo = "", detalhe = "", juntas = false, margem = false } = {}) {
+  tela = nome;
+  rolou = false;
+  tampo.classList.toggle("is-inicio", nome === "inicio");
+  tampo.classList.toggle("is-casa", nome === "casa");
+  tampo.classList.toggle("tem-juntas", juntas);
+  tampo.classList.toggle("com-margem-doca", margem);
+  $("#doca").hidden = nome === "casa";
+  $("#comecos").hidden = nome !== "inicio";
+  $("#pilula").hidden = true;
+  const h1 = $("#cabeca-titulo");
+  h1.textContent = titulo;
+  if (detalhe) h1.append(el("small", "", detalhe));
+  if (nome !== "casa") {
+    markHouse(null);
+    stopChatLive();
+  }
+  main.showing = nome === "trabalho";
 }
+
+for (const tipo of ["wheel", "touchmove"]) palco.addEventListener(tipo, () => (rolou = true), { passive: true });
+palco.addEventListener("pointerdown", (event) => {
+  if (event.target === palco) rolou = true; // arrastou a barra de rolagem
+});
+document.addEventListener("keydown", (event) => {
+  if (["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "].includes(event.key) && (event.target === document.body || palco.contains(event.target)) && !event.target.closest("textarea, input, select, button, [role=radiogroup]")) rolou = true;
+});
+
+/* Leva o começo do nó ao topo da área de leitura. */
+function mostrarInicio(node) {
+  if (!node || !node.isConnected) return;
+  if (!node.previousElementSibling && node.parentElement.classList.contains("corpo")) palco.scrollTop = 0;
+  else palco.scrollTop += node.getBoundingClientRect().top - palco.getBoundingClientRect().top - 10;
+}
+
+$("#pilula").addEventListener("click", () => {
+  $("#pilula").hidden = true;
+  rolou = false;
+  mostrarInicio($(".turno:last-of-type", results));
+  promptBox.focus({ preventScroll: true });
+});
+palco.addEventListener("scroll", () => {
+  const ultimo = $(".turno:last-of-type", results);
+  if (!$("#pilula").hidden && ultimo && ultimo.getBoundingClientRect().top < palco.getBoundingClientRect().bottom - 260) $("#pilula").hidden = true;
+}, { passive: true });
+
+/* Texto não salvo em uma seção (receita, agente): pergunta antes de sair. */
+let guarda = null; // {mudou(): bool, titulo}
+
+async function podeSair() {
+  if (!guarda || !guarda.mudou()) {
+    guarda = null;
+    return true;
+  }
+  const sim = await confirmar({ titulo: guarda.titulo, texto: "O que você escreveu aqui ainda não foi salvo.", ok: "Descartar", cancelar: "Continuar escrevendo", perigo: true });
+  if (sim) guarda = null;
+  return sim;
+}
+window.addEventListener("beforeunload", (event) => {
+  if (guarda && guarda.mudou()) event.preventDefault();
+});
+
+/* ---------- início ---------- */
+
+const PRONTAS = [
+  { nome: "Planejar a semana", desc: "Sete ideias de conteúdo com objetivo e formato", campos: ["negócio", "público"], texto: "Monte um calendário de 7 dias para {negócio}, voltado a {público}. Para cada dia indique canal, tema, abertura e ação esperada." },
+  { nome: "Diagnóstico de vendas", desc: "Encontre gargalos e escolha o próximo teste", campos: ["oferta", "resultados"], texto: "Analise a oferta {oferta} com estes dados: {resultados}. Separe fatos de hipóteses, identifique os gargalos e sugira um teste mensurável." },
+  { nome: "Comparar propostas", desc: "Custos, prazos, riscos e dúvidas", campos: ["propostas", "prioridades"], texto: "Compare em tabela estas propostas: {propostas}. Considere {prioridades}. Destaque lacunas e perguntas que ainda preciso fazer." },
+  { nome: "5 ganchos para reel", desc: "Aberturas curtas, de até 3 segundos", texto: "Escreva 5 ganchos curtos para um reel sobre: " },
+  { nome: "Revisar roteiro", desc: "Aponta o que cortar e o que está confuso", texto: "Revise este roteiro e diga o que cortar:\n\n" },
+  { nome: "Imagem de capa", desc: "O Codex gera a imagem", texto: "Crie uma imagem de capa para: " },
+  { nome: "Página de vendas", desc: "Título, promessa, provas, oferta e dúvidas", texto: "Escreva a página de vendas deste produto: " },
+  { nome: "Legenda e hashtags", desc: "Texto do post a partir do roteiro", texto: "Escreva a legenda e as hashtags deste vídeo:\n\n" },
+  { nome: "Vídeo longo em cortes", desc: "Escolhe os melhores trechos da transcrição", texto: "Escolha os 5 melhores trechos desta transcrição para virar vídeo curto:\n\n" },
+];
+
+function link(texto, url, classe = "b-linha") {
+  const a = el("a", classe, texto);
+  a.href = url;
+  a.target = "_blank";
+  a.rel = "noopener noreferrer";
+  return a;
+}
+
+function pintarInicio() {
+  mudarTela("inicio");
+  thread.raiz = null;
+  stopThreadJob();
+  trocarContexto("main");
+  const caixa = el("div", "abertura");
+  const comecos = $("#comecos");
+  comecos.replaceChildren();
+  if (semIA()) {
+    caixa.append(el("h2", "", "Falta conectar uma IA"), el("p", "", "A Mesa usa o Claude e o Codex instalados neste computador, com a sua conta. Basta um deles para começar."));
+    const passos = el("ol", "passos");
+    const passo = (texto, ...botoes) => {
+      const li = el("li");
+      const div = el("div", "", texto);
+      if (botoes.length) {
+        const linha = el("div", "linha-botoes");
+        linha.append(...botoes);
+        div.append(linha);
+      }
+      li.append(div);
+      passos.append(li);
+    };
+    passo("Instale o Claude Code ou o Codex.", link("Como instalar o Claude Code", "https://code.claude.com/docs/en/setup"), link("Como instalar o Codex", "https://developers.openai.com/codex/cli"));
+    passo("Abra o que você instalou e entre com a sua conta.");
+    const verificar = bTexto("refazer", "Já instalei, verificar de novo", async () => {
+      verificar.disabled = true;
+      await loadStatus();
+      verificar.disabled = false;
+      if (semIA()) toast("Ainda não encontrei nenhuma IA. Se acabou de instalar, feche a Mesa e abra de novo.");
+      else anunciar("IA encontrada. Pode enviar.");
+    }, "b-cheio");
+    passo("Volte aqui e confira.", verificar);
+    caixa.append(passos);
+    results.replaceChildren(caixa);
+    return;
+  }
+  caixa.append(el("h2", "", "O que vamos fazer agora?"));
+  results.replaceChildren(caixa);
+  const topo = el("div", "comecos-topo");
+  topo.append(el("h3", "", "Comece por uma receita"), button("Ver todas", () => abrirCasa("modelos"), "b-quieto"));
+  const lista = el("div", "receitas-lista");
+  const minhas = receitasFixadas.map((r) => ({ nome: r.nome, desc: r.campos.length ? `Preencha: ${r.campos.join(", ")}` : r.texto, usar: () => usarReceita(r) }));
+  for (const r of [...minhas, ...PRONTAS.map((p) => ({ ...p, usar: () => p.campos ? window.Mesa.usarReceita(p) : porTexto(p.texto) }))].slice(0, 6)) {
+    const b = button("", r.usar, "receita");
+    b.append(el("strong", "", r.nome), el("small", "", r.desc.slice(0, 90)));
+    lista.append(b);
+  }
+  comecos.append(topo, lista);
+  palco.scrollTop = 0;
+}
+
+let receitasFixadas = [];
+
+async function carregarReceitas() {
+  try {
+    receitasFixadas = ((await api("/api/modelos-pedido")).modelos || []).filter((r) => r.fixado).slice(0, 4);
+  } catch (error) {
+    receitasFixadas = [];
+  }
+  if (tela === "inicio" && receitasFixadas.length) pintarInicio();
+}
+
+function usarReceita(receita) {
+  if (window.Mesa.usarReceita) window.Mesa.usarReceita(receita);
+}
+
+async function novoPedido({ foco = true } = {}) {
+  if (!(await podeSair())) return false;
+  beginNav();
+  activeRunId = null;
+  marcarHistorico();
+  MesaUI.gaveta(false, false);
+  pintarInicio();
+  if (foco) promptBox.focus();
+  return true;
+}
+
+$("#novo-pedido").addEventListener("click", () => novoPedido());
+
+/* Põe um texto no pedido sem apagar o que já estava escrito. */
+let ultimoPosto = "";
+
+function porTexto(texto, { fim = true } = {}) {
+  const atual = promptBox.value;
+  promptBox.value = atual.trim() && atual !== ultimoPosto ? `${atual.replace(/\s+$/, "")}\n\n${texto}` : texto;
+  if (promptBox.value === texto) ultimoPosto = texto;
+  promptBox.dispatchEvent(new Event("input", { bubbles: true }));
+  promptBox.focus();
+  if (fim) promptBox.setSelectionRange(promptBox.value.length, promptBox.value.length);
+}
+
+async function usarEmPedidoNovo(texto) {
+  if (await novoPedido({ foco: false })) porTexto(texto);
+}
+
+/* ---------- respostas ---------- */
+
+const JUNTAR = "Junte o melhor das duas respostas em uma versão só.";
+const ehJuntada = (run) => run.juntada || String(run.prompt || "").startsWith(JUNTAR);
+const ehJuntas = (outputs) => outputs.length === 2 && ["claude", "codex"].every((ia) => outputs.some((item) => item.provider === ia));
 
 function previewImages(item) {
   const found = [...(item.images || [])];
@@ -590,248 +964,472 @@ function previewImages(item) {
   return [...new Set(found)];
 }
 
-function appendImages(card, item) {
+/* Uma imagem aparece inteira; mais de uma vira grade. Clique abre em outra aba. */
+function appendImages(papel, item) {
   const sources = previewImages(item);
-  const target = sources.length > 2 ? el("div", "gallery") : card;
-  for (const src of sources) {
-    const link = el("a");
-    link.href = src;
-    link.target = "_blank";
-    link.rel = "noopener";
+  if (sources.length) papel.append(grade(sources, "Imagem criada nesta resposta"));
+}
+
+function grade(sources, alt) {
+  const links = sources.map((src) => {
+    const a = link("", src, "");
     const image = el("img");
     image.src = src;
-    image.alt = "Imagem gerada";
+    image.alt = alt;
     image.loading = "lazy";
-    link.append(image);
-    target.append(link);
+    a.append(image);
+    return a;
+  });
+  if (links.length === 1) {
+    links[0].className = "unica";
+    return links[0];
   }
-  if (target !== card) card.append(target);
+  const caixa = el("div", "gallery");
+  caixa.append(...links);
+  return caixa;
+}
+
+function assumiuNota(item) {
+  const de = item && item.assumiu_de;
+  if (!de || !de.provider) return null;
+  const volta = quandoVolta(de.libera_em);
+  const node = recado("relogio", `O ${label(de.provider)} chegou ao limite de uso.${volta ? ` Volta ${volta}.` : ""}`, `O ${label(item.provider)} assumiu daqui e recebeu o que já estava pronto.`);
+  if (Array.isArray(de.avisos) && de.avisos.length) node.lastChild.append(el("small", "", de.avisos.join(" ")));
+  return node;
+}
+
+const DESCONECTADO = /\b401\b|invalid (?:authentication|api key|bearer)|authentication[_ ]error|please run \/login|not logged in|run `?codex login|unauthorized/i;
+
+/* O que aconteceu, em linguagem de gente. O texto original fica em "Ver detalhe". */
+function erroRecado(item) {
+  const nome = label(item.provider);
+  const erro = item.error || "Erro sem detalhe.";
+  if (erro === "Cancelado.") return recado("parar", "Você cancelou este pedido.", item.text ? "O texto abaixo é o que já tinha chegado." : "Nada tinha chegado ainda.", "neutro");
+  if (item.limite) {
+    const volta = quandoVolta(item.limite.libera_em);
+    return comDetalhe(recado("relogio", `O ${nome} chegou ao limite de uso.${volta ? ` Volta ${volta}.` : ""}`, "Seu pedido está guardado."), erro);
+  }
+  if (DESCONECTADO.test(erro)) return comDetalhe(recado("alerta", `O ${nome} está desconectado.`, "Entre na sua conta e tente de novo.", "err"), erro);
+  return recado("alerta", item.text ? `O ${nome} parou antes de terminar.` : `O ${nome} parou antes de responder.`, erro, "err");
+}
+
+function comDetalhe(node, erro) {
+  const det = el("details");
+  det.append(el("summary", "", "Ver detalhe"), el("code", "", erro));
+  node.lastChild.append(det);
+  return node;
+}
+
+let menuSeq = 0;
+
+function nomeArquivo(texto) {
+  const base = String(texto || "").split("\n")[0].normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 50).replace(/^-+|-+$/g, "");
+  return base || "resposta";
+}
+
+/* Copiar e salvar respostas. */
+async function exportarResposta(item, pedido, formato, destino) {
+  MesaUI.fecharMenu(true);
+  const nome = nomeArquivo(pedido);
+  const texto = formato === "txt" ? semMarcas(item.text) : item.text;
+  try {
+    if (destino === "baixar" && formato !== "docx") {
+      MesaUI.baixar(`${nome}.${formato}`, texto, formato === "txt" ? "text/plain" : "text/markdown");
+    } else {
+      const dados = await api("/api/exportar", {
+        method: "POST", json: { nome, texto, formato, destino, conversa: thread.lastId, projeto_id: window.projetoAtivo?.() },
+      });
+      if (destino === "pasta") {
+        toast(`Arquivo salvo em ${dados.caminho}`, { bad: false, ms: 6500 });
+        return;
+      }
+      const bytes = Uint8Array.from(atob(dados.base64), (c) => c.charCodeAt(0));
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(new Blob([bytes], { type: dados.mime }));
+      link.download = dados.nome;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    }
+    toast("Download iniciado.", { bad: false });
+  } catch (erro) {
+    toast(erro.message);
+  }
+}
+
+function acoesCard(item, { pedido = "", so = false } = {}) {
+  const acoes = el("footer", "card-acoes");
+  acoes.append(bTexto("copiar", "Copiar", (event) => copyText(item.text, event.currentTarget)));
+  const id = `salvar-${(menuSeq += 1)}`;
+  const com = el("span", "com-menu");
+  const abre = bTexto("salvar", "Salvar", () => {});
+  abre.dataset.abre = id;
+  abre.setAttribute("aria-expanded", "false");
+  abre.setAttribute("aria-controls", id);
+  const menu = el("div", "menu menu-itens");
+  menu.id = id;
+  menu.hidden = true;
+  for (const [destino, titulo] of [["baixar", "Baixar"], ["pasta", "Salvar na pasta"]]) {
+    menu.append(el("small", "suave", titulo));
+    for (const [formato, nome] of [
+      ["txt", "Texto simples (.txt)"],
+      ["md", "Texto com títulos (.md)"],
+      ["docx", "Word (.docx)"],
+    ]) {
+      const b = button(nome, () => exportarResposta(item, pedido, formato, destino));
+      b.setAttribute("aria-label", `${titulo} — ${nome}`);
+      menu.append(b);
+    }
+  }
+  com.append(abre, menu);
+  acoes.append(com);
+  if (so) {
+    acoes.append(
+      bTexto("", `Seguir só com o ${label(item.provider)}`, () => {
+        escolherAlvo(item.provider);
+        promptBox.focus();
+        anunciar(`Agora só o ${label(item.provider)} responde.`);
+      }),
+    );
+  }
+  return acoes;
+}
+
+/* Nome de etapa que só interessa por dentro não aparece. */
+const etapaVisivel = (task) => (task && !["nesta conversa", "conversa real"].includes(task) ? task : "");
+
+function cartao(ias_, nome, meta) {
+  const card = el("article", "card");
+  const header = el("header");
+  const who = el("span", `who ${ias_.length > 1 ? "dupla" : ias_[0] || ""}`.trim());
+  who.append(...ias_.map((ia) => fig(ia)), document.createTextNode(nome));
+  header.append(who, el("span", "card-meta", meta));
+  header.lastChild.title = meta;
+  const papel = el("div", "papel");
+  card.append(header, papel);
+  return { card, papel };
 }
 
 function outputCard(item, opts = {}) {
-  const card = el("article", "card");
-  const header = el("header");
-  const who = item.task_id ? `${label(item.provider)} · ${item.task_id}` : label(item.provider);
   const meta = [
-    item.model,
-    item.effort,
-    item.ms != null ? clock(item.ms) : "",
-    typeof item.cost_usd === "number" ? `US$ ${item.cost_usd.toFixed(4)}` : "",
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  header.append(el("span", `who ${item.provider || ""}`, who));
-  const right = el("span", "card-meta");
-  right.append(el("span", "", meta));
-  if (item.ok && item.text) {
-    right.append(button("Copiar", (event) => copyText(item.text, event.currentTarget), "copy"));
-  }
-  header.append(right);
-  card.append(header);
+    opts.juntada ? `Feita pelo ${label(item.provider)} a partir das duas` : etapaVisivel(item.task_id),
+    item.provider === "cursor" ? "" : modeloEsforco(item.model, item.effort),
+    item.ms != null ? duracao(item.ms) : "",
+    typeof item.cost_usd === "number" && item.cost_usd > 0 ? dolar(item.cost_usd) : "",
+  ].filter(Boolean).join(", ");
+  const { card, papel } = cartao(opts.juntada ? ["claude", "codex"] : [item.provider], opts.juntada ? "Versão juntada" : label(item.provider), meta);
+  if (item.porque) papel.append(el("small", "suave", item.porque));
+  if (item.task_id) card.dataset.etapa = item.task_id;
   const troca = assumiuNota(item);
-  if (troca) card.append(troca);
+  if (troca) papel.append(troca);
   if (item.ok) {
-    const body = el("div", "md");
-    body.innerHTML = renderMarkdown(item.text || "");
-    card.append(body);
-    appendImages(card, item);
-  } else {
-    card.append(el("p", "err", item.error || "Erro sem detalhe."));
-    // Parou no meio: mostra o que ela chegou a escrever e as imagens que já tinha gerado.
-    if (item.text) {
-      const partial = el("div", "md partial");
-      partial.innerHTML = renderMarkdown(item.text);
-      card.append(el("small", "partial-label", "Até onde chegou:"), partial);
-    }
-    appendImages(card, item);
-    if (opts.onResume && (item.provider === "claude" || item.provider === "codex")) {
-      const again = button(
-        item.error === "Cancelado." || item.interrupted ? "Continuar de onde parou" : "Tentar de novo nesta conversa",
-        () => opts.onResume(item.provider),
-        "resume-btn",
-      );
-      card.append(again);
-    }
+    papel.append(item.text ? mdNode(item.text) : el("p", "partial-label", "Terminou sem texto."));
+    appendImages(papel, item);
+    if (item.text) papel.append(acoesCard(item, opts));
+    return card;
   }
+  papel.append(erroRecado(item));
+  // Parou no meio: mostra o que ela chegou a escrever e as imagens que já tinha gerado.
+  if (item.text) papel.append(el("p", "partial-label", "Até onde chegou:"), mdNode(item.text, "partial"));
+  appendImages(papel, item);
+  const botoes = el("div", "card-botoes");
+  if (opts.onResume && (item.provider === "claude" || item.provider === "codex")) {
+    const parou = item.error === "Cancelado." || item.interrupted;
+    botoes.append(bTexto(parou ? "" : "refazer", parou ? "Continuar de onde parou" : "Tentar de novo", () => opts.onResume(item.provider), "b-cheio resume-btn"));
+    const outra = item.provider === "claude" ? "codex" : "claude";
+    if (opts.trocarIa && item.error !== "Cancelado." && ias && disponivel(outra)) botoes.append(bTexto("", `Mandar para o ${label(outra)}`, () => opts.onResume(outra), "b-linha resume-btn"));
+  }
+  if (item.text) botoes.append(bTexto("copiar", "Copiar o que chegou", (event) => copyText(item.text, event.currentTarget), "b-linha"));
+  if (botoes.children.length) papel.append(botoes);
+  else papel.append(el("div", "card-botoes"));
   return card;
 }
 
-/* ---------- fio: a tarefa vira uma conversa continuável ---------- */
+function duracao(ms) {
+  const s = Math.max(1, Math.round(ms / 1000));
+  if (s < 60) return `${s} s`;
+  const m = Math.floor(s / 60);
+  if (m >= 60) return `${Math.floor(m / 60)} h ${m % 60} min`;
+  return s % 60 ? `${m} min ${s % 60} s` : `${m} min`;
+}
 
-const thread = {
-  raiz: null,
-  lastId: null,
-  runs: [],
-  job: null,
-  watcher: null,
-  ticker: null,
-  baseMs: 0,
-  baseAt: 0,
-};
+const dolar = (n) => (n > 0 && n < 0.01 ? "menos de US$ 0,01" : `US$ ${Number(n || 0).toFixed(2).replace(".", ",")}`);
+
+/* Folha de quem ainda está trabalhando: a régua anda com o tempo, não com o progresso. */
+function pendingCard(ia, meta = "") {
+  const conhecida = ia === "claude" || ia === "codex" || ia === "cursor";
+  const { card, papel } = cartao(conhecida ? [ia] : ["claude", "codex"], conhecida ? label(ia) : "Trabalhando", meta);
+  card.classList.add("pending");
+  const regua = MesaUI.regua(conhecida ? ia : "claude", 0);
+  papel.append(regua, el("p", "partial-label", "Trabalhando…"), el("div", "md partial"));
+  papel.lastChild.setAttribute("aria-busy", "true");
+  return { ia, card, regua };
+}
+
+/* Encaixe: quando o trabalho trouxer `parcial: {claude: "texto", codex: "texto"}`, o texto aparece ao vivo aqui. */
+function pintarParcial(pendente, job) {
+  const texto = job.parcial && job.parcial[pendente.ia];
+  if (typeof texto !== "string" || pendente.texto === texto) return;
+  pendente.texto = texto;
+  const md = $(".md", pendente.card);
+  md.innerHTML = renderMarkdown(texto);
+  const cursor = el("span", "cursor-vivo");
+  (md.lastElementChild && md.lastElementChild.matches("p,h3,h4") ? md.lastElementChild : md).append(cursor);
+}
 
 /* Imagens de uma tentativa que nenhuma resposta guardou (achadas pelo horário): a Mesa lembra delas. */
 function extraGallery(extra) {
-  const card = el("article", "card extra-gallery");
-  const header = el("header");
-  header.append(el("span", "who codex", "Codex · tentativa anterior"), el("span", "card-meta", `${(extra.imagens || []).length} imagens já feitas`));
-  card.append(header, el("p", "partial-label", "A continuação reaproveita estas imagens em vez de gerar de novo."));
-  const grid = el("div", "gallery");
-  for (const path of extra.imagens || []) {
-    const src = `/api/previa?path=${encodeURIComponent(path)}`;
-    const link = el("a");
-    link.href = src;
-    link.target = "_blank";
-    link.rel = "noopener";
-    link.title = path;
-    const image = el("img");
-    image.src = src;
-    image.alt = "Imagem já gerada";
-    image.loading = "lazy";
-    link.append(image);
-    grid.append(link);
-  }
-  card.append(grid);
+  const imagens = extra.imagens || [];
+  const { card, papel } = cartao(["codex"], "Codex", `Tentativa anterior, ${imagens.length} ${imagens.length === 1 ? "imagem já feita" : "imagens já feitas"}`);
+  card.classList.add("extra-gallery");
+  papel.append(el("p", "partial-label", "A continuação reaproveita estas imagens em vez de gerar de novo."), grade(imagens.map((path) => `/api/previa?path=${encodeURIComponent(path)}`), "Imagem já criada"), el("div", "card-botoes"));
   return card;
 }
 
-function threadProviders(runs) {
-  const found = [];
-  for (const run of runs) {
-    for (const item of run.outputs || []) {
-      if ((item.provider === "claude" || item.provider === "codex") && !found.includes(item.provider)) {
-        found.push(item.provider);
-      }
-    }
+/* ---------- um pedido e as respostas dele ---------- */
+
+function askNode(prompt, { fixarBotao = false } = {}) {
+  const box = el("div", "fio-ask");
+  const juntada = String(prompt || "").startsWith(JUNTAR);
+  const { texto, anexos, dados } = parseAnexos(juntada ? JUNTAR : prompt);
+  const corpo = el("div", "fio-ask-texto");
+  const limpo = texto.trim();
+  const p = el("p", "", limpo);
+  corpo.append(p);
+  const linhas = limpo.split("\n").length;
+  if (limpo.length > 220 || linhas > 4) p.classList.add("p-longo");
+  if (limpo.length > 700 || linhas > 8) {
+    p.classList.add("fechado");
+    const mais = button("Mostrar o pedido inteiro", () => {
+      const fechado = p.classList.toggle("fechado");
+      mais.textContent = fechado ? "Mostrar o pedido inteiro" : "Mostrar menos";
+      mais.setAttribute("aria-expanded", String(!fechado));
+    }, "b-quieto");
+    mais.setAttribute("aria-expanded", "false");
+    corpo.append(mais);
   }
-  return found;
+  if (anexos.length) corpo.append(...anexosEnviados(anexos, dados));
+  box.append(corpo);
+  const acoes = el("div", "fio-ask-acoes");
+  if (limpo && !juntada) acoes.append(bIcone("refazer", "Usar este pedido de novo", () => porTexto(limpo), "usar-btn"));
+  if (limpo && !juntada && fixarBotao) acoes.append(bIcone("fixar", "Fixar como regra desta conversa", () => fixar(prompt), "fix-btn"));
+  if (acoes.children.length) box.append(acoes);
+  return box;
 }
+
+function dobra(texto, conteudo) {
+  const det = el("details", "dobra");
+  const sum = el("summary", "", texto);
+  sum.append(svg("abre"));
+  const folhas = el("div", "folhas");
+  folhas.append(...conteudo);
+  det.append(sum, folhas);
+  return det;
+}
+
+function turnoNode(run, { onResume = null, seguinte = null, naConversa = false } = {}) {
+  const turno = el("section", "turno");
+  const outputs = run.outputs || [];
+  if (run.prompt) turno.append(askNode(run.prompt, { fixarBotao: naConversa }));
+  const juntas = ["council", "seguir"].includes(run.op) && ehJuntas(outputs);
+  turno.classList.toggle("juntas", juntas);
+  const folhas = el("div", "folhas");
+  const opts = { onResume, pedido: parseAnexos(run.prompt).texto, so: juntas && naConversa, trocarIa: ["ask", "seguir"].includes(run.op) && outputs.length === 1, juntada: ehJuntada(run) && outputs.length === 1 };
+  const card = (item) => outputCard(item, opts);
+  const plano = run.op === "orquestrar" && (run.plano || []).length ? planoFeito(run) : null;
+  if (plano) folhas.append(plano);
+  const final = outputs.at(-1);
+  // Conversa e Equipe com versão final: ela vem primeiro e o caminho até ela fica guardado.
+  if (outputs.length > 1 && final.task_id === "entrega" && final.ok) {
+    const antes = outputs.slice(0, -1);
+    folhas.append(card(final), dobra(run.op === "conversa" ? "Ver a discussão" : "Ver o que cada um entregou", antes.map(card)));
+  } else {
+    const planos = outputs.filter((item) => item.task_id === "plano" && item.ok);
+    folhas.append(...outputs.filter((item) => !planos.includes(item)).map(card));
+    if (planos.length) folhas.append(dobra("Ver o plano em texto", planos.map(card)));
+  }
+  if (!outputs.length) folhas.append(el("p", "sem-resposta", "Sem respostas guardadas."));
+  turno.append(folhas);
+  if (juntas && naConversa && outputs.every((item) => item.ok && item.text) && !(seguinte && ehJuntada(seguinte))) {
+    const caixa = el("div", "juncao");
+    const chave = el("span", "juncao-chave");
+    chave.setAttribute("aria-hidden", "true");
+    caixa.append(chave, bTexto("juntar", "Juntar o melhor das duas", () => juntar(run), "b-cheio juntar-btn"));
+    turno.append(caixa);
+  }
+  for (const extra of run.inventario_extra || []) folhas.append(extraGallery(extra));
+  return turno;
+}
+
+function juntar(run) {
+  const quem = disponivel("claude") && !(noLimite("claude") && !noLimite("codex")) ? "claude" : "codex";
+  startSeguir({ prompt: JUNTAR, alvo: quem, origem: run.id });
+}
+
+function montarConversa(turnos, margem) {
+  const caixa = el("div", "conversa com-margem");
+  const corpo = el("div", "corpo");
+  corpo.append(...turnos);
+  caixa.append(corpo, margem);
+  results.replaceChildren(caixa);
+  return corpo;
+}
+
+/* ---------- a conversa aberta ---------- */
+
+const threadProviders = (runs) => ["claude", "codex"].filter((ia) => runs.some((run) => (run.outputs || []).some((item) => item.provider === ia)));
 
 function stopThreadJob() {
   if (thread.watcher) thread.watcher.stop();
-  thread.watcher = null;
-  clearInterval(thread.ticker);
-  thread.ticker = null;
+  Object.assign(thread, { watcher: null, busy: false, cancelando: false, vista: null });
 }
 
-async function openFio(runId, fallbackRun, opts = {}) {
+/* rolagem: "inicio" = começo do pedido mais recente; "manter" = não mexe; "fim" = acabou um trabalho (só mexe se a pessoa não rolou). */
+async function openFio(runId, fallbackRun = null, { keepJob = false, herdar = false, rolagem = "inicio" } = {}) {
   const token = beginNav();
-  let runs;
+  let runs = [];
   try {
     runs = (await api(`/api/history/${encodeURIComponent(runId)}/fio`)).runs || [];
   } catch (error) {
-    if (fallbackRun && stillNav(token)) renderRun(fallbackRun);
-    return;
+    if (error.status !== 401 && !fallbackRun && stillNav(token)) toast(error.message);
   }
   if (!stillNav(token)) return; // a pessoa já foi para outra tela enquanto carregava
-  if (!runs.length) {
-    if (fallbackRun) renderRun(fallbackRun);
-    return;
+  if (runs.length) {
+    const job = keepJob && thread.busy && thread.raiz === runs[0].id ? thread.job : null;
+    renderFio(runs, { herdar, rolagem });
+    if (job) followThreadJob(job, { mover: false });
+    else reattachThread(runs[0].id);
+  } else if (fallbackRun) {
+    mudarTela("trabalho", { titulo: title(fallbackRun.op), juntas: ehJuntas(fallbackRun.outputs || []) });
+    main.showing = false;
+    montarConversa([turnoNode(fallbackRun)], el("aside", "margem"));
+    palco.scrollTop = 0;
   }
-  const keep = Boolean(opts.keepJob && thread.job && thread.job.status === "running" && thread.raiz === runs[0].id);
-  renderFio(runs, { keepJob: keep });
-  if (keep) followThreadJob(thread.job);
 }
 
-function renderFio(runs, { keepJob = false } = {}) {
-  if (!keepJob) stopThreadJob();
-  main.showing = false;
-  thread.runs = runs;
-  thread.raiz = runs[0].id;
-  thread.lastId = runs[runs.length - 1].id;
-  results.classList.remove("is-chat");
-  results.innerHTML = "";
-  const root = runs[0];
-  results.append(el("h2", "", runs.length > 1 ? `${title(root.op)} · conversa` : title(root.op)));
-  results.append(fixadasBox(runs));
-  const onResume = (provider) => startSeguir("", provider);
-  const ultimaEquipe = [...runs].reverse().find((run) => run.op === "orquestrar" && (run.plano || []).length);
-  runs.forEach((run, index) => {
-    const pedido = el("div", index === 0 ? "fio-ask" : "fio-ask is-me");
-    pedido.append(...promptNodes(run.prompt || "", index === 0 ? "empty asked" : "fio-me"));
-    if (run.prompt) pedido.append(button("📌 Fixar", () => fixar(run.prompt), "fix-btn"));
-    results.append(pedido);
-    for (const item of run.outputs || []) results.append(outputCard(item, { onResume }));
-    if (run === ultimaEquipe) results.append(planoFeito(run));
-    if (!(run.outputs || []).length) results.append(el("p", "empty", "Sem respostas guardadas."));
-    const box = resumoBox(run);
-    if (box) results.append(box);
-    for (const extra of run.inventario_extra || []) results.append(extraGallery(extra));
-  });
-  const live = el("div", "fio-live");
-  results.append(live);
-  results.append(fioDock(runs));
-  scrollResultsToEnd();
-  if (!keepJob) reattachThread(root.id);
-  syncAgentsContext();
-  if (thread.refocus) {
-    thread.refocus = false;
-    const again = $(".fio-text", results);
-    if (again && (document.activeElement === document.body || !document.activeElement)) again.focus({ preventScroll: true });
+function renderFio(runs, { herdar = false, rolagem = "inicio" } = {}) {
+  const raiz = runs[0];
+  const mesma = tela === "conversa" && thread.raiz === raiz.id;
+  const topo = palco.scrollTop;
+  const tinhaRolado = rolou;
+  const abertas = mesma && thread.margem ? Object.fromEntries($$("details", thread.margem).map((d) => [d.dataset.nota, d.open])) : {};
+  const focoNota = thread.margem && thread.margem.contains(document.activeElement);
+  stopThreadJob();
+  const presentes = threadProviders(runs);
+  if (!mesma) {
+    const unica = presentes[0] || "claude";
+    thread.alvo = presentes.length > 1 ? "todos" : ias && !disponivel(unica) ? (unica === "claude" ? "codex" : "claude") : unica;
   }
+  Object.assign(thread, { runs, raiz: raiz.id, lastId: runs.at(-1).id });
+  const juntas = runs.some((run) => ["council", "seguir"].includes(run.op) && ehJuntas(run.outputs || []));
+  const n = runs.length - 1;
+  mudarTela("conversa", { titulo: title(raiz.op), detalhe: n ? `${n} ${n === 1 ? "continuação" : "continuações"}` : localWhen(raiz.created_at), juntas, margem: true });
+  const onResume = (provider) => startSeguir({ prompt: "", alvo: provider });
+  thread.margem = margemNode(runs, abertas);
+  thread.corpo = montarConversa(runs.map((run, i) => turnoNode(run, { onResume, seguinte: runs[i + 1], naConversa: true })), thread.margem);
+  if (focoNota) $(".fix-add input", thread.margem)?.focus({ preventScroll: true });
+  trocarContexto(`fio.${raiz.id}`, { herdar });
+  if (rolagem === "manter") palco.scrollTop = topo;
+  else if (rolagem === "fim" && tinhaRolado) {
+    palco.scrollTop = topo;
+    rolou = true;
+    $("#pilula").hidden = false;
+  } else mostrarInicio(thread.corpo.lastElementChild);
 }
 
 // Reabrir uma conversa não pode esconder a IA que ainda está trabalhando nela.
 async function reattachThread(raiz) {
-  let job = thread.job && thread.job.status === "running" && thread.job.raiz === raiz ? thread.job : null;
-  if (!job) {
-    try {
-      const data = await api("/api/jobs");
-      job = (data.jobs || []).find((item) => item.status === "running" && item.kind === "seguir" && item.raiz === raiz) || null;
-    } catch (error) {
-      job = null;
-    }
+  let job = null;
+  try {
+    job = ((await api("/api/jobs")).jobs || []).find((item) => item.status === "running" && item.kind === "seguir" && item.raiz === raiz) || null;
+  } catch (error) {
+    job = null;
   }
-  if (job && thread.raiz === raiz && $(".fio-live", results)) followThreadJob(job);
+  if (job && !thread.busy && tela === "conversa" && thread.raiz === raiz) followThreadJob(job);
 }
 
-function showRunningJob(job) {
+async function showRunningJob(job) {
+  if (!(await podeSair())) return;
+  MesaUI.gaveta(false, false);
   activeRunId = job.kind === "seguir" && job.raiz != null ? job.raiz : null;
-  $$("#history li").forEach((node) => node.classList.remove("is-on"));
-  stopChatLive();
-  if (job.kind === "seguir" && job.raiz != null) {
-    openFio(job.raiz);
-    return;
-  }
-  main.baseMs = job.elapsed_ms || 0;
-  main.baseAt = Date.now();
+  marcarHistorico();
+  if (activeRunId != null) return openFio(activeRunId);
+  if (main.job && main.job.id === job.id) job = main.job;
   followMainJob(job);
 }
 
-/* ---------- instruções fixadas: valem para todas as etapas desta conversa ---------- */
+/* ---------- notas da conversa (margem) ---------- */
 
-function fixadasBox(runs) {
-  const items = runs[0].fixadas || [];
-  const box = el("section", "fixadas");
-  const head = el("header");
-  head.append(el("strong", "", "📌 Instruções fixadas"));
-  head.append(el("small", "", items.length ? "valem em toda continuação desta conversa" : "nenhuma ainda. Fixe uma regra que não pode se perder"));
-  box.append(head);
-  if (items.length) {
-    const list = el("ul");
-    items.forEach((text, index) => {
-      const li = el("li");
-      li.append(el("span", "", text));
-      li.append(
-        button("×", () => salvarFixadas(items.filter((_, i) => i !== index)), "fix-del"),
-      );
-      list.append(li);
-    });
-    box.append(list);
-  }
+function nota(chave, titulo, n, aberta) {
+  const det = el("details");
+  det.dataset.nota = chave;
+  det.open = aberta;
+  const sum = el("summary", "", titulo);
+  if (n) sum.append(" ", el("span", "n", String(n)));
+  sum.append(svg("abre", "seta"));
+  const corpo = el("div", "nota-corpo");
+  det.append(sum, corpo);
+  return { det, corpo };
+}
+
+const margemLarga = () => tampo.clientWidth >= (tampo.classList.contains("tem-juntas") ? 1480 : 1100); // mesmas medidas do CSS
+
+function margemNode(runs, abertas = {}) {
+  const margem = el("aside", "margem");
+  margem.setAttribute("aria-label", "Notas da conversa");
+  const larga = margemLarga();
+  const aberta = (chave, padrao = larga) => abertas[chave] ?? padrao;
+
+  const regras = runs[0].fixadas || [];
+  const fix = nota("regras", "Regras fixadas", regras.length || "nenhuma", aberta("regras"));
+  fix.det.classList.add("fixadas");
+  regras.forEach((texto, index) => {
+    const linha = el("div", "regra");
+    linha.append(el("span", "", texto), bIcone("fechar", `Tirar a regra: ${texto.slice(0, 60)}`, () => salvarFixadas(regras.filter((_, i) => i !== index)), "fix-del"));
+    fix.corpo.append(linha);
+  });
+  fix.corpo.append(el("p", "suave", "Valem em toda continuação desta conversa."));
   const add = el("form", "fix-add");
-  const input = el("input");
-  input.placeholder = "Ex.: vídeo de no máximo 60 s, público infantil";
-  input.setAttribute("aria-label", "Nova instrução fixada");
-  const ok = el("button", "", "Fixar");
+  const input = el("input", "campo");
+  input.placeholder = "Nova regra";
+  input.setAttribute("aria-label", "Nova regra");
+  const ok = el("button", "b-linha", "Fixar");
   ok.type = "submit";
   add.append(input, ok);
   add.addEventListener("submit", (event) => {
     event.preventDefault();
-    const text = input.value.trim();
-    if (text) salvarFixadas([...items, text]);
+    const texto = input.value.trim();
+    if (texto) salvarFixadas([...regras, texto]);
   });
-  box.append(add);
-  return box;
+  fix.corpo.append(add);
+  margem.append(fix.det);
+
+  const arquivos = [...new Set(runs.flatMap((run) => (run.outputs || []).flatMap((item) => [...((item.inventario || {}).arquivos || []), ...((item.inventario || {}).imagens || [])])))];
+  const arq = nota("arquivos", "Arquivos", arquivos.length || "nenhum", aberta("arquivos"));
+  if (!arquivos.length) arq.corpo.append(el("p", "suave", "O que as IAs criarem nesta conversa aparece aqui."));
+  for (const caminho of arquivos.slice(0, 40)) {
+    const nome = String(caminho).split(/[\\/]/).pop();
+    const abrir = () => postJson("/api/galeria/abrir", { path: caminho });
+    const linha = el("div", "arq");
+    const b = button(nome, abrir, "arq-nome");
+    b.title = `Mostrar na pasta: ${caminho}`;
+    linha.append(svg("arquivo"), b, bIcone("copiar", `Copiar o caminho de ${nome}`, () => {
+      copyText(caminho);
+      toast("Caminho copiado.", { bad: false });
+    }), bIcone("pasta", `Abrir a pasta de ${nome}`, abrir));
+    arq.corpo.append(linha);
+  }
+  margem.append(arq.det);
+
+  const comResumo = [...runs].reverse().find((run) => run.resumo || run.resumo_estado === "gerando");
+  paintResumo(margem, comResumo, aberta("resumo", true));
+
+  thread.ctx = contextoBox(
+    () => (thread.alvo === "equipe" ? null : { run_id: thread.lastId, prompt: promptBox.value.trim(), alvo: thread.alvo }),
+    "/api/contexto",
+  );
+  thread.ctx.open = aberta("contexto", false);
+  margem.append(thread.ctx);
+  return margem;
 }
 
 async function salvarFixadas(items) {
@@ -840,7 +1438,8 @@ async function salvarFixadas(items) {
   await withSendLock("fixar", async () => {
     try {
       await api("/api/history/fixar", { method: "POST", json: { id: raiz, fixadas: items } });
-      if (thread.raiz === raiz) await openFio(raiz, null, { keepJob: true });
+      anunciar("Regras atualizadas.");
+      if (thread.raiz === raiz && tela === "conversa") await openFio(raiz, null, { keepJob: true, rolagem: "manter" });
     } catch (error) {
       toast(error.message);
     }
@@ -850,101 +1449,39 @@ async function salvarFixadas(items) {
 function fixar(text) {
   const atuais = (thread.runs[0] && thread.runs[0].fixadas) || [];
   const limpo = String(text || "").trim().slice(0, 2000);
-  if (!limpo || atuais.includes(limpo)) return;
+  if (!limpo) return;
+  if (atuais.includes(limpo)) return toast("Este pedido já está fixado.", { bad: false });
   salvarFixadas([...atuais, limpo]);
 }
 
-/* ---------- equipe já terminada: refazer só uma etapa ---------- */
-
-function planoFeito(run) {
-  const box = el("section", "plano-feito");
-  box.append(el("strong", "", "Etapas da equipe"));
-  const list = el("ol", "plano-lista");
-  for (const tarefa of run.plano || []) {
-    const item = el("li", `tarefa ${tarefa.estado}`);
-    const top = el("div", "tarefa-top");
-    top.append(
-      el("span", `tarefa-estado ${tarefa.estado}`, ESTADO_PLANO[tarefa.estado] || tarefa.estado),
-      el("strong", "", `${tarefa.indice + 1}. ${tarefa.emoji ? `${tarefa.emoji} ` : ""}${tarefa.agente}`),
-    );
-    if (tarefa.refeita) top.append(el("small", "", `refeita ${tarefa.refeita}x`));
-    item.append(top, el("span", "tarefa-titulo", tarefa.titulo));
-    const ajuste = el("input", "tarefa-ajuste");
-    ajuste.placeholder = "Ajuste opcional (ex.: mais curto)";
-    ajuste.setAttribute("aria-label", `Ajuste para refazer ${tarefa.titulo}`);
-    const redo = button(tarefa.estado === "desatualizada" ? "Refazer (desatualizada)" : "Refazer só esta etapa", () =>
-      refazerEtapa(run, tarefa.indice, ajuste.value.trim(), redo),
-    "tarefa-redo");
-    const row = el("div", "tarefa-acoes");
-    row.append(ajuste, redo);
-    item.append(row);
-    list.append(item);
-  }
-  box.append(list);
-  box.append(
-    el("small", "fio-note", "Refazer mantém as outras etapas como estão. As que dependem dela ficam marcadas como desatualizadas."),
-  );
-  return box;
-}
-
-async function refazerEtapa(run, indice, ajuste, trigger) {
-  if (main.job && main.job.status === "running") {
-    toast("Já tem uma tarefa rodando. Espere ou cancele.");
-    return;
-  }
-  await withSendLock("orq", async () => {
-    if (trigger) trigger.disabled = true;
-    try {
-      const data = await startJob({ kind: "refazer_etapa", run_id: run.id, indice, ajuste }, "orq");
-      main.baseMs = 0;
-      main.baseAt = Date.now();
-      followMainJob(data.job);
-    } catch (error) {
-      if (trigger) trigger.disabled = false;
-      toast(error.message);
-    }
-  });
-}
-
-/* ---------- contexto enviado: o que cada IA vai receber se continuar agora ---------- */
-
+/* O que cada IA vai receber se a pessoa continuar agora. */
 function contextoBox(getBody, url) {
-  const box = el("details", "ctx-box");
-  box.append(el("summary", "", "Contexto enviado"));
-  const body = el("div", "ctx-body");
-  body.append(el("small", "", "Abra para ver exatamente o que vai junto."));
-  box.append(body);
+  const { det: box, corpo: body } = nota("contexto", "O que vai junto", "", false);
+  box.classList.add("ctx-box");
+  body.append(el("p", "suave", "Abra para ver exatamente o que vai junto."));
   let timer = null;
   const refresh = async () => {
     if (!box.open) return;
     const payload = getBody();
     if (!payload) return;
-    body.innerHTML = "";
-    body.append(el("small", "", "Montando…"));
     try {
       const data = await api(url, { method: "POST", json: payload });
-      body.innerHTML = "";
-      const ias = data.ias || [{ ia: "", modo: "texto", texto: data.texto || "" }];
-      for (const item of ias) {
-        const part = el("div", "ctx-part");
-        if (item.modo === "real") {
+      const lista = data.ias || [{ ia: "", modo: "texto", texto: data.texto || "" }];
+      body.replaceChildren(
+        ...lista.map((item) => {
+          const part = el("div", "ctx-part");
+          const real = item.modo === "real";
           part.append(
-            el("strong", "", `${label(item.ia)} · conversa real`),
-            el("small", "", "Ela já lembra da conversa. Só isto vai acrescentado ao seu pedido:"),
+            el("strong", "", item.ia ? (real ? `O ${label(item.ia)} já lembra desta conversa` : `O ${label(item.ia)} recebe a conversa em texto`) : "A conversa vai em texto"),
+            el("small", "", real ? "Só isto vai junto com o seu pedido:" : `São ${(item.texto || "").length.toLocaleString("pt-BR")} caracteres:`),
+            el("pre", "ctx-pre", (real ? item.acrescentado : item.texto) || "(nada além do seu pedido)"),
           );
-          part.append(el("pre", "ctx-pre", item.acrescentado || "(nada além do seu pedido)"));
-        } else {
-          part.append(
-            el("strong", "", `${item.ia ? `${label(item.ia)} · ` : ""}só texto · ${(item.texto || "").length.toLocaleString("pt-BR")} caracteres`),
-            el("small", "", "Esta IA não guarda a conversa: recebe este texto inteiro."),
-          );
-          part.append(el("pre", "ctx-pre", item.texto || ""));
-        }
-        body.append(part);
-      }
+          part.lastChild.tabIndex = 0;
+          return part;
+        }),
+      );
     } catch (error) {
-      body.innerHTML = "";
-      body.append(el("p", "err", error.message));
+      body.replaceChildren(el("p", "err-texto", error.message));
     }
   };
   box.addEventListener("toggle", refresh);
@@ -955,94 +1492,7 @@ function contextoBox(getBody, url) {
   return box;
 }
 
-function fioDock(runs) {
-  const present = threadProviders(runs);
-  const dock = el("form", "fio-dock");
-  dock.autocomplete = "off";
-  const head = el("div", "fio-dock-head");
-  head.append(el("strong", "", "Continuar esta conversa"));
-  const alvo = el("select", "fio-alvo");
-  alvo.setAttribute("aria-label", "Quem responde");
-  const options = [];
-  if (present.length > 1) options.push(["todos", "Os dois"]);
-  options.push(["claude", present.includes("claude") ? "Só Claude" : "Claude (entra agora)"]);
-  options.push(["codex", present.includes("codex") ? "Só Codex" : "Codex (entra agora)"]);
-  for (const [value, text] of options) {
-    const option = el("option", "", text);
-    option.value = value;
-    alvo.append(option);
-  }
-  alvo.value = present.length > 1 ? "todos" : present[0] || "claude";
-  head.append(alvo);
-  const models = el("div", "fio-models");
-  const paintModels = () => {
-    models.innerHTML = "";
-    const quem = alvo.value === "todos" ? present : [alvo.value];
-    const saved = readPart(FIO_MODELS_KEY);
-    for (const provider of quem) {
-      const last = lastUsed(runs, provider);
-      const pick = { ...(saved[provider] || {}), ...(last.model ? last : {}) };
-      const row = el("div", "fio-model-row");
-      row.dataset.provider = provider;
-      row.append(
-        el("span", `who ${provider}`, label(provider)),
-        modelSelect(provider, pick.model, "fio-model"),
-        effortSelect(pick.effort, "fio-effort"),
-      );
-      models.append(row);
-    }
-  };
-  alvo.addEventListener("change", paintModels);
-  paintModels();
-  const text = el("textarea", "fio-text");
-  text.rows = 3;
-  text.placeholder = "Escreva para seguir daqui. Vazio = continuar de onde parou. Ctrl+Enter envia.";
-  keepDraft(text, `fio.${runs[0].id}`);
-  const ctx = contextoBox(() => ({ run_id: thread.lastId, prompt: text.value.trim(), alvo: alvo.value }), "/api/contexto");
-  text.addEventListener("input", () => ctx.refresh());
-  alvo.addEventListener("change", () => ctx.refresh());
-  const actions = el("div", "fio-actions");
-  const sendBtn = el("button", "fio-send", "Enviar");
-  sendBtn.type = "submit";
-  const stopBtn = button("Cancelar", async () => {
-    if (!thread.job) return;
-    stopBtn.disabled = true;
-    stopBtn.textContent = "Cancelando…";
-    try {
-      await cancelJob(thread.job.id);
-    } catch (error) {
-      stopBtn.disabled = false;
-      stopBtn.textContent = "Cancelar";
-      toast(`Não consegui cancelar: ${error.message}`);
-    }
-  }, "fio-cancel hidden");
-  const resumoBtn = resumoButton(() => thread.job, () => thread.watcher);
-  resumoBtn.classList.add("fio-resumo", "hidden");
-  const timer = el("span", "fio-clock");
-  actions.append(sendBtn, stopBtn, resumoBtn, timer);
-  const note = el("small", "fio-note", "Vai para a mesma conversa de cada IA e também aparece em Chats. Ctrl+Enter envia.");
-  if (fioAttRaiz !== thread.raiz) {
-    fioAtt.clear();
-    fioAttRaiz = thread.raiz;
-  }
-  dock.append(head, models, text, fioAtt.root, actions, ctx, note);
-  dock.addEventListener("submit", (event) => {
-    event.preventDefault();
-    startSeguir(text.value.trim(), alvo.value, fioModelos(dock), true);
-  });
-  text.addEventListener("keydown", (event) => {
-    if (isCtrlEnter(event)) {
-      event.preventDefault();
-      if (sendLocks.has("fio")) return;
-      dock.requestSubmit();
-    }
-  });
-  return dock;
-}
-
 const FIO_MODELS_KEY = "mesa.fio.modelos";
-const fioAtt = attachBox({ lockKey: "fio-att" });
-let fioAttRaiz = null;
 
 /* Modelo e esforço que aquela IA usou por último neste fio. */
 function lastUsed(runs, provider) {
@@ -1056,142 +1506,158 @@ function lastUsed(runs, provider) {
   return {};
 }
 
-function fioModelos(dock) {
-  const modelos = {};
-  const saved = readPart(FIO_MODELS_KEY);
-  for (const row of $$(".fio-model-row", dock)) {
-    const choice = { model: $(".fio-model", row).value, effort: $(".fio-effort", row).value };
-    modelos[row.dataset.provider] = choice;
-    saved[row.dataset.provider] = choice;
-  }
-  savePart(FIO_MODELS_KEY, saved);
-  return modelos;
+/* Modelo e esforço para uma IA nesta conversa: o que está no seletor, senão o último usado, senão o preferido. */
+function modeloDoFio(provider) {
+  const row = $(`#fio-models .fio-model-row[data-provider="${provider}"]`);
+  if (row) return { model: $(".fio-model", row).value, effort: $(".fio-effort", row).value };
+  const last = lastUsed(thread.runs, provider);
+  return { model: "", effort: "", ...(readPart(FIO_MODELS_KEY)[provider] || {}), ...(last.model ? last : {}) };
 }
 
-function threadBusy(on) {
-  const dock = $(".fio-dock", results);
-  if (!dock) return;
-  $(".fio-send", dock).disabled = on;
-  $(".fio-alvo", dock).disabled = on;
-  $$(".fio-models select", dock).forEach((item) => {
-    item.disabled = on;
-  });
-  const resumoBtn = $(".fio-resumo", dock);
-  if (resumoBtn) {
-    resumoBtn.classList.toggle("hidden", !on);
-    syncResumoButton(resumoBtn, thread.job);
-  }
-  const stopBtn = $(".fio-cancel", dock);
-  stopBtn.classList.toggle("hidden", !on);
-  stopBtn.disabled = false;
-  stopBtn.textContent = "Cancelar";
-  $$(".resume-btn", results).forEach((item) => {
-    item.disabled = on;
-  });
-  clearInterval(thread.ticker);
-  const timer = $(".fio-clock", dock);
-  if (on) {
-    const paint = () => {
-      if (document.hidden) return;
-      timer.textContent = `Rodando… ${clock(thread.baseMs + (thread.baseAt ? Date.now() - thread.baseAt : 0))}`;
-    };
-    paint();
-    thread.ticker = setInterval(paint, 1000);
-  } else {
-    timer.textContent = "";
-  }
-}
-
-function startSeguir(prompt, alvo, modelos, comAnexos = false) {
+function startSeguir({ prompt, alvo, origem, doPedido = false }) {
+  const raiz = thread.raiz;
+  const ctx = `fio.${raiz}`;
   return withSendLock("fio", async () => {
-    if (thread.job && thread.job.status === "running" && thread.job.raiz === thread.raiz) return;
-    if (!thread.lastId) return;
-    const raiz = thread.raiz;
-    const dock = $(".fio-dock", results);
-    if (!modelos) modelos = dock ? fioModelos(dock) : undefined;
-    const sendBtn = dock && $(".fio-send", dock);
-    if (sendBtn) sendBtn.disabled = true;
+    if (thread.busy || !thread.lastId) return;
+    const quem = alvo === "todos" ? threadProviders(thread.runs) : [alvo];
+    const modelos = Object.fromEntries(quem.map((ia) => [ia, modeloDoFio(ia)]));
+    savePart(FIO_MODELS_KEY, { ...readPart(FIO_MODELS_KEY), ...modelos });
+    const run_id = thread.lastId;
+    const box = anexosDe(ctx);
+    erroPedido("");
+    enviando(thread, "Preparando…");
     let data;
     try {
-      const anexos = comAnexos ? await fioAtt.upload() : [];
-      const body = { kind: "seguir", run_id: thread.lastId, prompt, alvo, modelos };
+      const anexos = doPedido ? await box.upload((texto) => enviando(thread, texto)) : [];
+      const body = { kind: "seguir", run_id, prompt, alvo, modelos, origem };
       if (anexos.length) body.anexos = anexos;
       data = await startJob(body, "fio");
-      if (anexos.length) fioAtt.clear();
     } catch (error) {
-      if (sendBtn) sendBtn.disabled = false;
-      const live = $(".fio-live", results);
-      if (live) live.append(el("p", "err", error.message));
+      enviando(thread, "");
+      if (error.status !== 401) erroPedido(error.message);
       return;
     }
-    clearDraft(`fio.${raiz}`);
-    const text = $(".fio-text", results);
-    if (text) {
-      text.value = "";
-      if (document.activeElement === text || document.activeElement === document.body) thread.refocus = true;
-      text.focus({ preventScroll: true });
+    enviando(thread, "");
+    esperados.set(data.job.id, quem.map((ia) => ({ ia, meta: modeloEsforco(modelos[ia].model, modelos[ia].effort) })));
+    if (doPedido) limparPedido(ctx, prompt);
+    anunciar("Trabalho iniciado.");
+    if (tela === "conversa" && thread.raiz === raiz) {
+      followThreadJob(data.job);
+      focarCancelar();
     }
-    followThreadJob(data.job);
+    loadHistory();
   });
 }
 
-function followThreadJob(job) {
+function followThreadJob(job, { mover = true } = {}) {
   stopThreadJob();
-  thread.job = job;
-  const live = $(".fio-live", results);
-  if (!live) return;
-  live.innerHTML = "";
-  live.append(...promptNodes(job.prompt || "", "fio-me"));
-  const pending = pendingCard();
-  live.append(pending);
-  scrollResultsToEnd();
-  let shown = 0;
-  thread.baseMs = job.elapsed_ms || 0;
-  thread.baseAt = Date.now();
-  threadBusy(job.status === "running");
+  Object.assign(thread, { job, busy: true });
+  marcarTempo(thread, job.elapsed_ms);
+  const vista = montarTrabalho(job);
+  thread.vista = vista;
+  vista.turno.classList.add("fio-live");
+  thread.corpo.append(vista.turno);
+  if (vista.turno.classList.contains("juntas")) tampo.classList.add("tem-juntas");
+  if (mover) {
+    rolou = false;
+    mostrarInicio(vista.turno);
+  }
+  pintarPedido();
   thread.watcher = watchJob(
     job,
-    (current) => {
+    (current, error) => {
       thread.job = current;
-      thread.baseMs = current.elapsed_ms || 0;
-      thread.baseAt = Date.now();
-      const outputs = current.outputs || [];
-      for (; shown < outputs.length; shown += 1) live.insertBefore(outputCard(outputs[shown]), pending);
-      paintResumo(live, current, pending);
-      syncResumoButton($(".fio-resumo", results), current);
+      thread.nota = error ? "Sem resposta da Mesa, tentando…" : "";
+      if (!error) marcarTempo(thread, current.elapsed_ms);
+      pintarTrabalho(vista, current);
+      paintResumo(thread.margem, current);
+      pintarPedido();
     },
     async (current) => {
-      thread.job = current;
-      thread.watcher = null;
-      threadBusy(false);
-      pending.remove();
-      if (current.error) live.append(el("p", "err note", current.error));
       const anchor = current.raiz || (current.run && current.run.id) || thread.raiz;
-      if (current.run && current.run.id != null) activeRunId = current.run.id;
+      const foco = devolverFoco();
+      Object.assign(thread, { job: current, watcher: null, busy: false, cancelando: false, nota: "" });
+      fimDoTrabalho(current);
+      vista.pendentes.forEach((p) => p.card.remove());
+      vista.pendentes = [];
+      if (current.error && !(current.outputs || []).length) vista.folhas.append(recado("alerta", "O trabalho parou com erro.", current.error, "err"));
+      pintarPedido();
+      foco();
+      if (current.run && current.run.id != null) activeRunId = anchor;
       await loadHistory();
-      if (anchor != null) await openFio(anchor);
-      // Parou no meio: o resumo automático chega depois; reabre o fio quando ele estiver pronto.
+      if (current.run && tela === "conversa" && thread.raiz === anchor) await openFio(anchor, null, { rolagem: "fim" });
+      // Parou no meio: o resumo automático chega depois; reabre a conversa quando ele estiver pronto.
       waitResumo(current, () => {
-        if (thread.raiz === anchor && !main.showing) openFio(anchor);
+        if (thread.raiz === anchor && tela === "conversa" && !thread.busy) openFio(anchor, null, { rolagem: "manter" });
       });
     },
   );
 }
 
-function resultsHeader(op, prompt) {
-  results.classList.remove("is-chat");
-  results.innerHTML = "";
-  results.append(el("h2", "", title(op)));
-  results.append(...promptNodes(prompt || "", "empty asked"));
+/* ---------- a folha de um trabalho em andamento ---------- */
+
+const esperados = new Map(); // id do trabalho -> [{ia, meta}], quando foi esta tela que enviou
+
+function montarTrabalho(job) {
+  const turno = el("section", "turno");
+  if (job.prompt) turno.append(askNode(job.prompt));
+  const folhas = el("div", "folhas");
+  turno.append(folhas);
+  const vista = { turno, folhas, pendentes: [], shown: 0, plano: null };
+  if (ehEquipe(job)) {
+    vista.plano = el("section", "plano");
+    folhas.append(vista.plano);
+  } else {
+    const quem = esperados.get(job.id) || (job.kind === "council" ? [{ ia: "claude" }, { ia: "codex" }] : [{ ia: "" }]);
+    vista.pendentes = quem.map(({ ia, meta }) => pendingCard(ia, meta));
+    folhas.append(...vista.pendentes.map((p) => p.card));
+    turno.classList.toggle("juntas", quem.length === 2);
+  }
+  return vista;
 }
 
-function renderRun(run) {
-  resultsHeader(run.op || run.kind, run.prompt);
-  for (const item of run.outputs || []) results.append(outputCard(item));
-  if (!(run.outputs || []).length) results.append(el("p", "empty", "Sem respostas guardadas."));
+const ehEquipe = (job) => job.kind === "orquestrar" || job.kind === "refazer_etapa";
+
+function pintarTrabalho(vista, job) {
+  const outputs = job.outputs || [];
+  for (; vista.shown < outputs.length; vista.shown += 1) {
+    const item = outputs[vista.shown];
+    const card = outputCard(item, { pedido: parseAnexos(job.prompt).texto });
+    const par = vista.pendentes.length > 1 || job.kind === "council" ? vista.pendentes.findIndex((p) => p.ia === item.provider) : -1;
+    if (par >= 0) {
+      vista.pendentes[par].card.replaceWith(card);
+      vista.pendentes.splice(par, 1);
+    } else {
+      const primeiro = vista.pendentes[0];
+      if (item.task_id === "plano" && item.ok) continue; // o plano já aparece em etapas
+      vista.folhas.insertBefore(card, primeiro ? primeiro.card : null);
+      if (primeiro && ["chain", "conversa"].includes(job.kind) && item.ok) {
+        // Uma de cada vez: a próxima folha é de outra IA, que a tela não adivinha.
+        const nova = pendingCard("");
+        primeiro.card.replaceWith(nova.card);
+        vista.pendentes[0] = nova;
+      }
+    }
+  }
+  vista.pendentes.forEach((p) => pintarParcial(p, job));
+  if (vista.plano) paintPlano(vista, job);
 }
 
-/* ---------- jobs ---------- */
+function fimDoTrabalho(job) {
+  const erro = job.status === "error" || job.error || (job.outputs || []).some((item) => !item.ok && item.error !== "Cancelado.");
+  anunciar(job.status === "cancelled" ? "Trabalho cancelado." : erro ? "O trabalho parou com erro." : "Resposta pronta.");
+  renderLamps();
+}
+
+/* O foco estava em Cancelar e o botão vai sumir: volta para o pedido. */
+function devolverFoco() {
+  const estava = [cancelButton, resumoMainButton].includes(document.activeElement);
+  return () => {
+    if (estava && !$("#doca").hidden) promptBox.focus({ preventScroll: true });
+  };
+}
+
+/* ---------- acompanhar um trabalho ---------- */
 
 /*
  * Acompanha um job. onUpdate a cada consulta; onDone uma vez quando ele para.
@@ -1225,6 +1691,11 @@ function watchJob(job, onUpdate, onDone, onResumo) {
         return;
       }
     } catch (error) {
+      if (stopped) return;
+      if (error.status === 401) {
+        stopped = true; // a janela perdeu o acesso: sessaoExpirada() já avisou e parou o relógio
+        return;
+      }
       failures += 1;
       if (error.status === 404 || failures >= 30) {
         stopped = true;
@@ -1233,12 +1704,12 @@ function watchJob(job, onUpdate, onDone, onResumo) {
       }
       if (!finished) onUpdate(job, error);
     }
-    const wait = failures ? Math.min(5000, 1000 * failures) : finished ? 2000 : 1000;
+    const wait = failures ? Math.min(5000, 1000 * failures) : finished ? 2000 : job.elapsed_ms < 5000 ? 350 : 1000;
     timer = setTimeout(tick, document.hidden ? Math.max(wait, 5000) : wait);
   };
   onUpdate(job, null);
   if (job.status !== "running" && job.ended !== false) finish(job);
-  if (keepGoing(job)) timer = setTimeout(tick, 1000);
+  if (keepGoing(job)) timer = setTimeout(tick, 280);
   else stopped = true;
   return {
     stop() {
@@ -1276,266 +1747,393 @@ function waitResumo(job, onReady) {
   setTimeout(tick, 2000);
 }
 
-function resumoBox(source) {
-  if (!source || (!source.resumo && source.resumo_estado !== "gerando")) return null;
-  const box = el("section", "resumo-box");
-  const gerando = source.resumo_estado === "gerando";
-  let head = "Resumo do que foi feito";
-  if (source.resumo_em) head += ` · resumo de ${localWhen(source.resumo_em)}`;
-  if (gerando) head = source.resumo ? `${head} · atualizando…` : "Gerando resumo…";
-  box.append(el("header", gerando ? "is-busy" : "", head));
-  if (source.resumo) {
-    const body = el("div", "md");
-    body.innerHTML = renderMarkdown(source.resumo);
-    box.append(body);
-  }
-  return box;
+function resumoTitulo(source) {
+  if (source.resumo_estado === "gerando") return source.resumo ? "atualizando…" : "preparando…";
+  return source.resumo_em ? localWhen(source.resumo_em) : "";
 }
 
-/* Troca a caixa de resumo dentro de `container` (antes de `before`, se houver). */
-function paintResumo(container, source, before) {
-  if (!container) return;
-  const old = $(":scope > .resumo-box", container);
-  const box = resumoBox(source);
-  if (!box) {
-    if (old) old.remove();
-    return;
-  }
+/* Cria, atualiza ou tira a nota de resumo dentro de `margem`. */
+function paintResumo(margem, source, aberta = true) {
+  if (!margem) return;
+  const old = $(":scope > .resumo-box", margem);
+  if (!source || (!source.resumo && source.resumo_estado !== "gerando")) return; // sem novidade: o que está na tela continua valendo
   const sig = `${source.resumo_estado}|${source.resumo_em}|${(source.resumo || "").length}`;
-  if (old && old.dataset.sig === sig) return; // igual ao que já está na tela
-  box.dataset.sig = sig;
-  if (old) old.replaceWith(box);
-  else if (before && before.parentElement === container) container.insertBefore(box, before);
-  else container.append(box);
+  if (old && old.dataset.sig === sig) return;
+  const { det, corpo } = nota("resumo", "Resumo", resumoTitulo(source), old ? old.open : aberta);
+  det.classList.add("resumo-box");
+  det.dataset.sig = sig;
+  corpo.append(source.resumo ? mdNode(source.resumo) : el("p", "suave", "Lendo o que já foi feito. A IA não para por causa disso."));
+  if (old) old.replaceWith(det);
+  else margem.insertBefore(det, $(":scope > .ctx-box", margem));
 }
 
-function resumoButton(getJob, getWatcher) {
-  const btn = button("Resumo", () => {
-    const job = getJob();
-    if (!job || btn.disabled) return;
-    withSendLock(`resumo.${job.id}`, async () => {
-      btn.disabled = true;
-      btn.textContent = "Resumindo…";
-      try {
-        const data = await api(`/api/jobs/${encodeURIComponent(job.id)}/resumo`, { method: "POST", json: {} });
-        const watcher = getWatcher && getWatcher();
-        if (watcher && watcher.poke) watcher.poke(data.job);
-      } catch (error) {
-        btn.disabled = false;
-        btn.textContent = "Resumo";
-        toast(error.message);
-      }
-    });
-  }, "resumo-btn");
-  btn.title = "O que já foi feito e o que falta, sem parar a IA";
-  return btn;
+/* Pede o resumo de um trabalho sem parar a IA. */
+function pedirResumo(quem, btn) {
+  const job = quem.job;
+  if (!job || btn.disabled) return;
+  return withSendLock(`resumo.${job.id}`, async () => {
+    syncResumoButton(btn, { resumo_estado: "gerando" });
+    try {
+      const data = await api(`/api/jobs/${encodeURIComponent(job.id)}/resumo`, { method: "POST", json: {} });
+      if (quem.watcher && quem.watcher.poke) quem.watcher.poke(data.job);
+      anunciar("Preparando o resumo.");
+    } catch (error) {
+      syncResumoButton(btn, null);
+      toast(error.message);
+    }
+  });
 }
 
 function syncResumoButton(btn, job) {
-  if (!btn) return;
-  const gerando = job && job.resumo_estado === "gerando";
-  btn.disabled = Boolean(gerando);
-  btn.textContent = gerando ? "Resumindo…" : "Resumo";
+  const gerando = Boolean(job && job.resumo_estado === "gerando");
+  btn.disabled = gerando;
+  btn.textContent = gerando ? "Resumindo…" : "Resumo até aqui";
 }
-
-function ultimoResumo(runs) {
-  for (const run of [...(runs || [])].reverse()) if (run.resumo) return run.resumo;
-  return "";
-}
-
 
 async function cancelJob(id) {
   return api(`/api/jobs/${encodeURIComponent(id)}/cancel`, { method: "POST", json: {} });
 }
 
-/* ---------- job principal (painel de respostas) ---------- */
-
-const form = $("#composer");
-const promptBox = $("#prompt");
-const wait = $("#wait");
-const send = $("#send");
-const cancelButton = $("#cancel");
-const resumoMainButton = resumoButton(() => main.job, () => main.watcher);
-resumoMainButton.id = "resumo-main";
-resumoMainButton.classList.add("hidden");
-cancelButton.after(resumoMainButton);
-
-const main = {
-  job: null,
-  watcher: null,
-  shown: 0,
-  showing: false,
-  baseMs: 0,
-  baseAt: 0,
-  ticker: null,
-  pending: null,
-};
-
-function setBusy(on) {
-  send.disabled = on;
-  resumoMainButton.classList.toggle("hidden", !on);
-  syncResumoButton(resumoMainButton, main.job);
-  cancelButton.classList.toggle("hidden", !on);
-  cancelButton.disabled = false;
-  cancelButton.textContent = "Cancelar";
-  wait.classList.toggle("hidden", !on);
-  clearInterval(main.ticker);
-  if (on) {
-    updateClock();
-    main.ticker = setInterval(updateClock, 1000);
-  }
-}
-
-function updateClock(note) {
-  if (document.hidden && !note) return;
-  const elapsed = main.baseMs + (main.baseAt ? Date.now() - main.baseAt : 0);
-  const away = !main.showing && main.job && main.job.status === "running";
-  wait.classList.toggle("is-link", Boolean(away));
-  wait.tabIndex = away ? 0 : -1;
-  if (away) wait.setAttribute("role", "button");
-  else wait.removeAttribute("role");
-  wait.textContent = `${note || "Rodando…"} ${clock(elapsed)}${away ? " · clique para ver" : ""}`;
-}
-
-// Saiu da tela da tarefa? Clicar no cronômetro volta para ela, com o que já chegou.
-wait.addEventListener("click", () => {
-  if (main.job && main.job.status === "running" && !main.showing) followMainJob(main.job);
-});
-wait.addEventListener("keydown", (event) => {
-  if ((event.key === "Enter" || event.key === " ") && wait.classList.contains("is-link")) {
-    event.preventDefault();
-    wait.click();
-  }
-});
-
-function pendingCard() {
-  const card = el("article", "card pending");
-  card.append(el("p", "pending-line", "Trabalhando…"));
-  return card;
-}
+/* ---------- trabalho principal (o que começa uma conversa) ---------- */
 
 function showJobView(job) {
   beginNav();
-  main.showing = true;
+  const vista = montarTrabalho(job);
+  mudarTela("trabalho", { titulo: title(job.kind), juntas: vista.turno.classList.contains("juntas"), margem: true });
   thread.raiz = null;
-  setTimeout(syncAgentsContext, 0);
-  main.shown = 0;
-  resultsHeader(job.kind, job.prompt);
-  main.pending = pendingCard();
-  results.append(main.pending);
-  markHouse(null);
+  stopThreadJob();
+  main.vista = vista;
+  main.margem = el("aside", "margem");
+  main.margem.setAttribute("aria-label", "Notas da conversa");
+  montarConversa([vista.turno], main.margem);
+  palco.scrollTop = 0;
+  trocarContexto("main");
 }
 
 function paintJob(job) {
-  syncResumoButton(resumoMainButton, job);
-  if (job.kind === "orquestrar" || job.kind === "refazer_etapa") paintPlano(job);
-  if (!main.showing) return;
-  const outputs = job.outputs || [];
-  for (; main.shown < outputs.length; main.shown += 1) {
-    results.insertBefore(outputCard(outputs[main.shown]), main.pending);
-  }
-  paintResumo(results, job, main.pending);
-  if (job.status !== "running" && main.pending) {
-    main.pending.remove();
-    main.pending = null;
-    if (job.status === "cancelled") results.append(el("p", "empty note", "Cancelado."));
-    else if (job.error) results.append(el("p", "err note", job.error));
-    else if (!outputs.length) results.append(el("p", "empty note", "Terminou sem resposta."));
-  }
+  paintEspera(job);
+  if (!main.vista || !main.showing) return;
+  pintarTrabalho(main.vista, job);
+  paintResumo(main.margem, job);
+  if (job.status === "running" || !main.vista.pendentes.length) return;
+  main.vista.pendentes.forEach((p) => p.card.remove());
+  main.vista.pendentes = [];
 }
 
-function followMainJob(job) {
+function followMainJob(job, { mostrar = true } = {}) {
   if (main.watcher) main.watcher.stop();
-  stopThreadJob();
-  main.job = job;
-  showJobView(job);
-  setBusy(job.status === "running");
+  Object.assign(main, { job, busy: true, cancelando: false, nota: "", vista: null });
+  marcarTempo(main, job.elapsed_ms);
+  if (mostrar) showJobView(job);
+  else pintarPedido();
   main.watcher = watchJob(
     job,
     (current, error) => {
       main.job = current;
-      main.baseMs = current.elapsed_ms || 0;
-      main.baseAt = Date.now();
+      main.nota = error ? "Sem resposta da Mesa, tentando…" : "";
+      if (!error) marcarTempo(main, current.elapsed_ms);
       paintJob(current);
-      updateClock(error ? "Sem resposta da Mesa, tentando…" : undefined);
+      pintarPedido();
     },
     async (current) => {
-      main.job = current;
+      const foco = devolverFoco();
+      const rolouAntes = rolou;
+      const topo = palco.scrollTop;
+      Object.assign(main, { job: current, busy: false, cancelando: false, nota: "" });
       paintJob(current);
-      setBusy(false);
-      main.watcher = null;
-      if (current.run && current.run.id != null) activeRunId = current.run.id;
+      fimDoTrabalho(current);
+      pintarPedido();
+      foco();
+      const runId = current.run && current.run.id;
+      if (!main.showing && runId != null) {
+        if (voltarPara.tela === "trabalho") voltarPara = { tela: "conversa", raiz: runId };
+        toast("O pedido que estava rodando terminou.", { bad: false, ms: 8000, acao: ["Ver", async () => (await podeSair()) && openFio(runId)] });
+      }
+      if (main.showing) {
+        if (runId != null) activeRunId = current.run.raiz || runId;
+        else {
+          const texto = current.status === "cancelled" ? recado("parar", "Você cancelou este pedido.", "", "neutro") : recado("alerta", "O trabalho parou com erro.", current.error || "Terminou sem resposta.", "err");
+          main.vista.folhas.append(texto);
+        }
+      }
       await loadHistory();
-      // A tarefa vira conversa: mostra o campo "Continuar esta conversa" embaixo.
-      if (current.run && current.run.id != null && main.showing) await openFio(current.run.id);
+      // A tarefa vira conversa: o que a pessoa já escreveu embaixo vai junto.
+      if (runId != null && main.showing) {
+        await openFio(runId, null, { herdar: true });
+        if (rolouAntes) {
+          palco.scrollTop = topo;
+          rolou = true;
+        }
+      }
     },
     (current) => {
-      // O resumo automático (parou no meio) chegou: reabre o fio para ele aparecer.
+      // O resumo automático (parou no meio) chegou: reabre a conversa para ele aparecer.
       const runId = current.run && current.run.id;
-      if (current.kind === "orquestrar" || current.kind === "refazer_etapa") paintPlano(current);
-      if (runId != null && activeRunId === runId && !main.showing) openFio(runId);
+      if (runId != null && tela === "conversa" && thread.runs.some((run) => run.id === runId) && !thread.busy) openFio(runId, null, { rolagem: "manter" });
     },
   );
 }
 
-cancelButton.addEventListener("click", async () => {
-  if (!main.job) return;
-  cancelButton.disabled = true;
-  cancelButton.textContent = "Cancelando…";
-  try {
-    await cancelJob(main.job.id);
-  } catch (error) {
-    cancelButton.disabled = false;
-    cancelButton.textContent = "Cancelar";
-    wait.textContent = error.message;
-  }
-});
-
-/* ---------- modos ---------- */
-
-const modeHelp = {
-  ask: "Uma IA responde o pedido.",
-  conversa: "Eu abro a pauta. Claude e Codex discutem e entregam uma versão só.",
-  council: "Claude e Codex respondem o mesmo pedido ao mesmo tempo. Você vê as duas respostas.",
-  chain: "A primeira faz o trabalho. A segunda recebe esse resultado e continua.",
-};
-let mode = "ask";
-
-function setMode(next) {
-  if (!modeHelp[next]) next = "ask";
-  mode = next;
-  $$(".mode").forEach((item) => {
-    const on = item.dataset.mode === next;
-    item.classList.toggle("is-on", on);
-    item.setAttribute("aria-selected", String(on));
-    item.tabIndex = on ? 0 : -1;
-  });
-  $("#mode-help").setAttribute("aria-labelledby", `mode-${next}`);
-  $("#ask-row").classList.toggle("hidden", next !== "ask");
-  $("#chain-row").classList.toggle("hidden", next !== "chain");
-  $("#mode-help").textContent = modeHelp[next];
-  if (typeof scheduleRota === "function") scheduleRota();
+/* Etapa esperando a pessoa: a faixa aparece em qualquer tela. */
+function paintEspera(job) {
+  const box = $("#espera");
+  const tarefa = job && job.status === "running" ? (job.plano || []).find((t) => t.estado === "aguardando") : null;
+  const sig = tarefa ? `${job.id}.${tarefa.indice}.${tarefa.refeita || 0}` : "";
+  if (box.dataset.sig === sig) return;
+  box.dataset.sig = sig;
+  box.hidden = !tarefa;
+  if (!tarefa) return box.replaceChildren();
+  box.replaceChildren(
+    el("span", "", `Esperando você aprovar: ${tarefa.titulo}`),
+    button("Ver e aprovar", async () => {
+      if (!main.showing) {
+        if (!(await podeSair())) return;
+        followMainJob(main.job);
+      }
+      const ok = $(".tarefa-ok", results);
+      if (ok) {
+        ok.scrollIntoView({ block: "center" });
+        ok.focus();
+      }
+    }),
+  );
+  anunciar(`Esperando você aprovar: ${tarefa.titulo}`);
 }
 
-$$(".mode").forEach((item) => {
-  item.addEventListener("click", () => {
-    setMode(item.dataset.mode);
-    savePrefs();
+/* ---------- histórico ---------- */
+
+const history = $("#history");
+const historySearch = $("#history-search");
+const maisAntigas = $("#mais-antigas");
+const HISTORICO_MAX = 100; // o servidor devolve no máximo 100 de uma vez
+let historicoLimite = 30;
+let activeRunId = null;
+let searchTimer = null;
+let historyTimer = null;
+let historySeq = 0;
+let historyStale = false;
+
+function marcarHistorico() {
+  $$("li[data-id]", history).forEach((item) => {
+    const on = activeRunId != null && item.dataset.id === String(activeRunId);
+    item.classList.toggle("is-on", on);
+    const abrir = $(".h-abrir", item);
+    if (on) abrir.setAttribute("aria-current", "true");
+    else abrir.removeAttribute("aria-current");
   });
-  item.addEventListener("keydown", (event) => {
-    const all = $$(".mode");
-    const at = all.indexOf(item);
-    let to = -1;
-    if (event.key === "ArrowRight" || event.key === "ArrowDown") to = (at + 1) % all.length;
-    else if (event.key === "ArrowLeft" || event.key === "ArrowUp") to = (at - 1 + all.length) % all.length;
-    else if (event.key === "Home") to = 0;
-    else if (event.key === "End") to = all.length - 1;
-    if (to < 0) return;
-    event.preventDefault();
-    setMode(all[to].dataset.mode);
-    savePrefs();
-    all[to].focus();
-  });
+}
+
+/* Texto do pedido, com as palavras da busca destacadas. */
+function comDestaque(node, text, query) {
+  const lower = text.toLowerCase();
+  const needle = query.toLowerCase();
+  let pos = 0;
+  while (needle && lower.length === text.length) {
+    const hit = lower.indexOf(needle, pos);
+    if (hit < 0) break;
+    node.append(document.createTextNode(text.slice(pos, hit)), el("mark", "", text.slice(hit, hit + needle.length)));
+    pos = hit + needle.length;
+  }
+  node.append(document.createTextNode(text.slice(pos)));
+  return node;
+}
+
+function itemHistorico({ chave, texto, query, estado, meta, achado, aoAbrir }) {
+  const item = el("li");
+  const abrir = button("", aoAbrir, "h-abrir");
+  abrir.dataset.key = chave;
+  abrir.title = texto;
+  const linha = el("span", "h-meta");
+  if (estado) linha.append(el("span", `h-state ${estado[0]}`, estado[1]));
+  linha.append(el("span", "", meta));
+  abrir.append(comDestaque(el("span", "h-text"), texto, query || ""), linha);
+  if (achado) {
+    const trecho = el("span", "h-achado");
+    trecho.append(`${achado.onde}: `);
+    abrir.append(comDestaque(trecho, String(achado.trecho || ""), query));
+  }
+  item.append(abrir);
+  return item;
+}
+
+function estadoRun(run) {
+  if (run.ok) return null;
+  const outputs = run.outputs || [];
+  if (outputs.some((item) => item.error === "Cancelado.")) return ["", "Cancelado"];
+  if (outputs.some((item) => item.limite)) return ["bad", "Limite"];
+  return ["bad", "Erro"];
+}
+
+async function loadHistory() {
+  if (sessaoAviso) return;
+  const query = historySearch.value.trim();
+  const seq = ++historySeq;
+  const filtro = window.projetoFiltro?.() || "";
+  const ativos = api("/api/jobs").then(d => d.jobs || []).catch(() => []);
+  const runs = [];
+  try {
+    while (runs.length < historicoLimite) {
+      const limit = Math.min(HISTORICO_MAX, historicoLimite - runs.length);
+      const params = new URLSearchParams({limit});
+      if (query) params.set("q", query);
+      if (filtro) params.set("projeto_id", filtro);
+      if (runs.length) params.set("antes_de", runs.at(-1).id);
+      const pagina = (await api("/api/history?" + params)).runs || [];
+      if (seq !== historySeq) return;
+      runs.push(...pagina);
+      if (pagina.length < limit) break;
+    }
+  } catch (error) {
+    if (seq === historySeq) history.replaceChildren(el("li", "h-vazio", "Histórico indisponível: " + error.message));
+    return;
+  }
+  const running = (await ativos).filter(job => job.status === "running" && job.kind !== "continuar" &&
+    (!filtro || Number(job.projeto_id) === Number(filtro)));
+  if (seq !== historySeq) return;
+  const focusKey = history.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+  const daRaiz = new Map(running.filter((job) => job.raiz != null).map((job) => [job.raiz, job]));
+  const linhas = [];
+  const soltos = running.filter((job) => job.raiz == null || !runs.some((run) => run.id === job.raiz));
+  if (soltos.length && !query) {
+    linhas.push(cabecaDia("Agora"));
+    for (const job of soltos) {
+      linhas.push(itemHistorico({
+        chave: `job.${job.id}`,
+        texto: promptShort(job.prompt) || title(job.kind),
+        estado: ["run", "Trabalhando"],
+        meta: `${title(job.kind)}, ${clock(job.elapsed_ms || 0)}`,
+        aoAbrir: () => showRunningJob(job),
+      }));
+    }
+  }
+  let dia = "";
+  for (const run of runs) {
+    const grupo = diaHistorico(run.created_at);
+    if (grupo !== dia) {
+      dia = grupo;
+      linhas.push(cabecaDia(grupo));
+    }
+    const followUp = run.raiz != null && run.raiz !== run.id;
+    const texto = promptShort(run.prompt) || "Continuar de onde parou";
+    const job = daRaiz.get(run.id);
+    const n = run.continuacoes || 0;
+    const item = itemHistorico({
+      chave: `run.${run.id}`,
+      texto,
+      query,
+      estado: job ? ["run", "Trabalhando"] : estadoRun(run),
+      meta: job ? `${title(run.op)}, ${clock(job.elapsed_ms || 0)}` : [title(run.op), n ? `${n} ${n === 1 ? "continuação" : "continuações"}` : "", horaDe(run.created_at)].filter(Boolean).join(", "),
+      achado: query ? run.achado : null,
+      aoAbrir: () => abrirDoHistorico(run),
+    });
+    item.dataset.id = run.id;
+    if (followUp) item.classList.add("h-follow");
+    const apagar = button("", () => apagarDoHistorico(run, followUp, texto), "h-del");
+    apagar.append(svg("lixo"));
+    apagar.dataset.key = `del.${run.id}`;
+    apagar.title = "Apagar";
+    apagar.setAttribute("aria-label", `Apagar: ${texto.slice(0, 80)}`);
+    item.append(apagar);
+    linhas.push(item);
+  }
+  if (!linhas.length) linhas.push(el("li", "h-vazio", query ? `Nada com “${query}”.` : "Suas conversas aparecem aqui."));
+  history.replaceChildren(...linhas);
+  maisAntigas.hidden = runs.length < historicoLimite;
+  marcarHistorico();
+  if (focusKey) $(`[data-key="${CSS.escape(focusKey)}"]`, history)?.focus({ preventScroll: true });
+  clearTimeout(historyTimer);
+  if (running.length) {
+    historyTimer = setTimeout(() => {
+      if (document.hidden) historyStale = true; // aba escondida: espera voltar
+      else loadHistory();
+    }, 15000);
+  }
+}
+
+const cabecaDia = (texto) => {
+  const li = el("li", "dia h-dia");
+  li.append(el("h3", "", texto));
+  return li;
+};
+const horaDe = (iso) => localWhen(iso).split(", ").pop();
+
+function diaHistorico(iso) {
+  const nome = dayLabel(iso);
+  if (nome !== "Antes") return nome;
+  const data = new Date(iso);
+  if (Number.isNaN(data.getTime())) return "Antes";
+  const ano = data.getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" };
+  return data.toLocaleDateString("pt-BR", { day: "numeric", month: "long", ...ano });
+}
+
+async function abrirDoHistorico(run) {
+  if (!(await podeSair())) return;
+  MesaUI.gaveta(false, false);
+  activeRunId = run.id;
+  marcarHistorico();
+  openFio(run.id, run);
+}
+
+async function apagarDoHistorico(run, followUp, texto) {
+  const chaves = $$(".h-abrir", history).map((node) => node.dataset.key);
+  const em = chaves.indexOf(`run.${run.id}`);
+  const vizinho = chaves[em + 1] || chaves[em - 1];
+  const escolha = await perguntarApagar(run, followUp, texto);
+  if (!escolha) return;
+  try {
+    await api("/api/history/apagar", { method: "POST", json: { id: run.id, tudo: escolha === "tudo" } });
+  } catch (error) {
+    toast(error.message);
+    return;
+  }
+  toast("Conversa apagada.", { bad: false });
+  const aberta = tela === "conversa" && thread.runs.some((item) => item.id === run.id);
+  if (activeRunId === run.id || escolha === "tudo") activeRunId = null;
+  if (aberta) {
+    const resta = escolha === "tudo" ? null : thread.runs.find((item) => item.id !== run.id);
+    if (resta) await openFio(resta.id);
+    else {
+      beginNav();
+      pintarInicio();
+    }
+  }
+  await loadHistory();
+  const alvo = vizinho && $(`[data-key="${CSS.escape(vizinho)}"]`, history);
+  (alvo || historySearch).focus();
+}
+
+/* Se a conversa tem continuações, pergunta se apaga só esta etapa ou tudo. Resolve "etapa", "tudo" ou null. */
+function perguntarApagar(run, followUp, texto) {
+  const curto = texto.length > 90 ? `${texto.slice(0, 90)}…` : texto;
+  if (!run.continuacoes && !followUp) {
+    return confirmar({ titulo: "Apagar esta conversa?", texto: `“${curto}” sai do histórico. Não dá para desfazer.`, ok: "Apagar", perigo: true }).then((sim) => (sim ? "etapa" : null));
+  }
+  return janela(
+    "O que você quer apagar?",
+    (fechar) => {
+      const acoes = el("div", "dlg-acoes em-pe apagar-acoes");
+      acoes.append(
+        button(run.continuacoes ? "Só esta etapa. As continuações ficam" : "Só esta etapa. O resto da conversa fica", () => fechar("etapa"), "b-linha"),
+        button("A conversa inteira", () => fechar("tudo"), "b-cheio b-apagar"),
+        button("Cancelar", () => fechar(null), "b-quieto dlg-cancelar"),
+      );
+      return [el("p", "", `“${curto}”`), el("p", "", "Não dá para desfazer."), acoes];
+    },
+    { focar: ".dlg-cancelar" },
+  );
+}
+
+historySearch.addEventListener("input", () => {
+  historicoLimite = 30;
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(loadHistory, 250);
+});
+maisAntigas.addEventListener("click", async () => {
+  const antes = $$(".h-abrir", history).length;
+  historicoLimite += 35;
+  await loadHistory();
+  const novo = $$(".h-abrir", history)[antes];
+  if (novo) novo.focus({ preventScroll: true });
 });
 
 /* ---------- anexos (imagem, áudio, documento, texto, código, vídeo) ---------- */
@@ -1549,11 +2147,10 @@ const ATT_EXT = {
   "código": ["py", "js", "ts", "html", "css", "lua"],
 };
 const ATT_BLOCKED = ["exe", "dll", "bat", "cmd", "ps1", "psm1", "vbs", "vbe", "msi", "lnk", "scr", "com", "pif", "jar", "hta", "wsf", "wsh", "reg", "cpl", "msc", "sys", "sh", "apk", "url"];
-const ATT_ICON = { imagem: "🖼️", "áudio": "🎵", "vídeo": "🎬", documento: "📄", texto: "📝", "código": "💻" };
-const ATT_DOC_ICON = { pdf: "📕", xlsx: "📊", pptx: "📽️", docx: "📘" };
-const ATT_SNIPPET = ["txt", "md", "srt", "vtt"];
 const ATT_VIDEO_LIMIT = 4 * 1024 ** 3;
 const ATT_LIMIT = 200 * 1024 ** 2;
+const ATT_NOME = { imagem: "Imagem", "áudio": "Áudio", "vídeo": "Vídeo", documento: "Documento", texto: "Texto", "código": "Código" };
+const ATT_ICONE = { imagem: "galeria", "áudio": "audio", "vídeo": "video", "código": "codigo" };
 
 function attInfo(name) {
   const ext = (String(name).split(".").pop() || "").toLowerCase();
@@ -1561,13 +2158,10 @@ function attInfo(name) {
   return { kind: null, ext };
 }
 
-function attIcon(kind, ext) {
-  return (kind === "documento" && ATT_DOC_ICON[ext]) || ATT_ICON[kind] || "📎";
-}
-
 function sizeText(bytes) {
-  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(2)} GB`;
-  if (bytes >= 1e6) return `${(bytes / 1e6).toFixed(1)} MB`;
+  const n = (valor, casas) => valor.toLocaleString("pt-BR", { maximumFractionDigits: casas });
+  if (bytes >= 1e9) return `${n(bytes / 1e9, 2)} GB`;
+  if (bytes >= 1e6) return `${n(bytes / 1e6, 1)} MB`;
   return `${Math.max(1, Math.round(bytes / 1e3))} KB`;
 }
 
@@ -1580,73 +2174,42 @@ function durText(seconds) {
   return h ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
 }
 
-/* Prévia maior (diálogo nativo: Esc e clique fora fecham, e a reprodução para). */
+/* Prévia maior: Esc e clique fora fecham, e a reprodução para. */
 function attPreview(kind, url, name) {
-  let dlg = document.getElementById("att-dialog");
-  if (!dlg) {
-    dlg = document.createElement("dialog");
-    dlg.id = "att-dialog";
-    dlg.setAttribute("aria-label", "Prévia do anexo");
-    const head = el("div", "att-dlg-head");
-    head.append(el("strong", "att-dlg-name"));
-    const close = button("✕", () => dlg.close(), "att-dlg-close");
-    close.setAttribute("aria-label", "Fechar prévia");
-    head.append(close);
-    dlg.append(head, el("div", "att-stage"));
-    dlg.addEventListener("close", () => {
-      $(".att-stage", dlg).innerHTML = "";
-    });
-    dlg.addEventListener("click", (event) => {
-      if (event.target === dlg) dlg.close();
-    });
-    dlg.addEventListener("keydown", (event) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      dlg.close();
-    });
-    document.body.append(dlg);
-  }
-  $(".att-dlg-name", dlg).textContent = name;
-  const stage = $(".att-stage", dlg);
-  stage.innerHTML = "";
-  let media;
-  if (kind === "imagem") {
-    media = document.createElement("img");
-    media.alt = name;
-  } else {
-    media = document.createElement(kind === "vídeo" ? "video" : "audio");
-    media.controls = true;
-    if (kind === "vídeo") media.playsInline = true;
-  }
-  media.src = url;
-  stage.append(media);
-  if (typeof dlg.showModal === "function") dlg.showModal();
-  else dlg.setAttribute("open", "");
-  const close = $(".att-dlg-close", dlg);
-  if (close) close.focus();
+  janela(
+    name,
+    () => {
+      const palcoMidia = el("div", "att-stage");
+      const media = document.createElement(kind === "imagem" ? "img" : kind === "vídeo" ? "video" : "audio");
+      if (kind === "imagem") media.alt = name;
+      else media.controls = true;
+      if (kind === "vídeo") media.playsInline = true;
+      media.src = url;
+      palcoMidia.append(media);
+      return [palcoMidia];
+    },
+    { classe: "larga att-dialog", focar: ".b-icone" },
+  );
 }
 
 const ATT_PREVIEWABLE = new Set(["imagem", "vídeo", "áudio"]);
 
-/* Miniatura de ~68 px. Fonte: um File (url = objectURL, no próprio navegador) ou um arquivo já enviado (url = /api/midia). */
-function attThumb({ kind, ext, name, url, file }) {
+/* Miniatura. Fonte: um File (url = objectURL, no próprio navegador) ou um arquivo já enviado (url = /api/midia). */
+function attThumb({ kind, ext, name, url }) {
   const canPreview = ATT_PREVIEWABLE.has(kind) && url;
-  const box = el("button", `att-thumb att-k-${kind === "áudio" ? "audio" : kind === "vídeo" ? "video" : kind === "código" ? "codigo" : kind}`);
+  const box = el("button", "att-thumb");
   box.type = "button";
   box.disabled = !canPreview;
   box.title = canPreview ? "Ver maior" : name;
   box.setAttribute("aria-label", canPreview ? `Ver maior: ${name}` : name);
   let settled = false;
-  const icon = (note) => {
+  const icon = () => {
     if (settled) return;
     settled = true;
     box.classList.add("is-icon");
     box.querySelectorAll("img,canvas,video").forEach((node) => node.remove());
-    const ico = el("span", "att-ico", attIcon(kind, ext));
-    box.prepend(ico);
+    box.prepend(svg(ATT_ICONE[kind] || "arquivo"));
     if (!box.querySelector(".att-ext")) box.append(el("span", "att-ext", ext.toUpperCase()));
-    if (note) box.append(note);
   };
   const badge = (text) => {
     if (!text) return;
@@ -1708,26 +2271,13 @@ function attThumb({ kind, ext, name, url, file }) {
       if (!drawn) icon();
     }, 5000);
     video.src = url;
-    box.append(video, el("span", "att-play", "▶"));
+    box.append(video);
   } else if (kind === "áudio" && url) {
     icon();
     const audio = document.createElement("audio");
     audio.preload = "metadata";
     audio.addEventListener("loadedmetadata", () => badge(durText(audio.duration)));
     audio.src = url;
-  } else if (kind === "texto" && file && ATT_SNIPPET.includes(ext)) {
-    icon();
-    file
-      .slice(0, 600)
-      .text()
-      .then((text) => {
-        const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).slice(0, 3);
-        if (!lines.length) return;
-        const snip = el("span", "att-snip", lines.join("\n"));
-        box.append(snip);
-        box.classList.add("has-snip");
-      })
-      .catch(() => {});
   } else {
     icon();
   }
@@ -1735,83 +2285,76 @@ function attThumb({ kind, ext, name, url, file }) {
   return box;
 }
 
-/* Um bloco de anexar: botão, arrastar e soltar, e cartões com miniatura/progresso/Tirar/Reenviar.
- * Usado no pedido principal, em "Continuar esta conversa" e em "Orquestrar". */
-function attachBox({ hint = "", lockKey = "att" } = {}) {
-  const root = el("div", "att-box");
-  const drop = el("label", "clip-drop");
-  const input = document.createElement("input");
-  input.type = "file";
-  input.multiple = true;
-  input.setAttribute("aria-label", "Anexar arquivos");
-  drop.append(input, el("span", "clip-btn", "Anexar"), el("span", "clip-or", "ou solte qualquer arquivo aqui, ou cole (Ctrl+V)"));
+/* Os anexos de um pedido (o que começa a conversa ou o de cada conversa): cartões com miniatura, progresso, Tirar e Reenviar. */
+function attachBox({ lockKey = "att" } = {}) {
   const list = el("ul", "att-list");
-  root.append(drop, list);
-  if (hint) root.append(el("small", "att-hint", hint));
+  list.setAttribute("aria-label", "Anexos");
+  list.hidden = true;
   const files = [];
   const keyOf = (file) => `${file.name}:${file.size}:${file.lastModified}`;
 
   const release = (file) => {
-    if (file._url) {
-      URL.revokeObjectURL(file._url);
-      file._url = null;
-    }
+    if (file._url) URL.revokeObjectURL(file._url);
+    file._url = null;
     file._thumb = null;
+  };
+
+  const progresso = (file, fraction) => {
+    file._pct = Math.round(fraction * 100);
+    if (file._bar) file._bar.style.width = `${file._pct}%`;
+    if (file._meta) file._meta.textContent = `${sizeText(file.size)}, subindo ${file._pct}%`;
   };
 
   const retry = (file) => {
     file._erro = "";
+    file._pct = 0;
     render();
     withSendLock(`${lockKey}.${keyOf(file)}`, async () => {
       try {
-        file._saved = await uploadOne(file, (fraction) => {
-          if (file._bar) file._bar.style.width = `${Math.round(fraction * 100)}%`;
-        });
+        file._saved = await uploadOne(file, (fraction) => progresso(file, fraction));
         file._erro = "";
       } catch (error) {
         file._erro = error.message;
       }
+      file._pct = null;
       render();
     });
   };
 
   function render() {
-    list.innerHTML = "";
+    list.replaceChildren();
+    list.hidden = !files.length;
     for (const file of files) {
       const { kind, ext } = file._info;
       if (!file._thumb) {
         file._url = URL.createObjectURL(file);
-        file._thumb = attThumb({ kind, ext, name: file.name, url: file._url, file });
+        file._thumb = attThumb({ kind, ext, name: file.name, url: file._url });
       }
       const item = el("li", `att${file._erro ? " is-bad" : file._saved ? " is-ok" : ""}`);
-      const info = el("div", "att-info");
-      info.append(
-        el("strong", "att-name", `${file._saved ? "✓ " : file._erro ? "✗ " : ""}${file.name}`),
-        el("small", "att-meta", `${kind} · ${sizeText(file.size)}`),
-      );
-      const bar = el("span", "clip-bar");
-      const fill = el("i");
-      if (file._saved) fill.style.width = "100%";
-      bar.append(fill);
-      file._bar = fill;
-      info.append(bar);
-      if (file._erro) {
-        info.append(el("small", "clip-err", file._erro));
-      } else if (file._saved && file._saved.repetido) {
-        info.append(el("small", "clip-note", "Já estava na Mesa: reaproveitado, sem cópia nova."));
+      const info = el("div");
+      const nome = el("strong", "att-name", file.name);
+      nome.title = file.name;
+      const pronto = file._saved ? (file._saved.repetido ? ", já estava na Mesa" : ", pronto") : "";
+      const meta = el("small", "att-meta", file._erro ? "Não subiu. " : `${ATT_NOME[kind]}, ${sizeText(file.size)}${pronto}`);
+      if (file._erro) meta.append(button("Reenviar", () => retry(file), "att-acao clip-retry"), el("span", "clip-err", ` ${file._erro}`));
+      info.append(nome, meta);
+      file._meta = meta;
+      file._bar = null;
+      if (file._pct != null && !file._saved && !file._erro) {
+        const bar = el("span", "clip-bar");
+        file._bar = el("i");
+        bar.append(file._bar);
+        info.append(bar);
+        progresso(file, file._pct / 100);
       }
-      const acts = el("div", "att-acts");
-      if (file._erro) acts.append(button("Reenviar só este", () => retry(file), "clip-retry"));
-      const remove = button("Tirar", () => {
+      const tirar = bIcone("fechar", `Tirar ${file.name}`, () => {
         const index = files.indexOf(file);
         if (index >= 0) files.splice(index, 1);
         release(file);
         render();
+        ($$(".b-icone", list)[index] || promptBox).focus();
       });
-      remove.setAttribute("aria-label", `Tirar ${file.name}`);
-      acts.append(remove);
-      info.append(acts);
-      item.append(file._thumb, info);
+      item.append(file._thumb, info, tirar);
       list.append(item);
     }
   }
@@ -1846,58 +2389,35 @@ function attachBox({ hint = "", lockKey = "att" } = {}) {
     render();
   }
 
-  input.addEventListener("change", () => {
-    const picked = [...input.files];
-    input.value = "";
-    add(picked);
-  });
-  const hasFiles = (event) => event.dataTransfer && [...(event.dataTransfer.types || [])].includes("Files");
-  for (const zone of [drop, list]) {
-    zone.addEventListener("dragover", (event) => {
-      if (!hasFiles(event)) return;
-      event.preventDefault();
-      drop.classList.add("is-over");
-    });
-    zone.addEventListener("dragleave", () => drop.classList.remove("is-over"));
-    zone.addEventListener("drop", (event) => {
-      if (!hasFiles(event)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      drop.classList.remove("is-over");
-      add([...event.dataTransfer.files]);
-    });
-  }
-
   /* Sobe o que ainda não subiu. Se um falhar, os outros continuam; o que falhou mostra o motivo
-   * e o botão "Reenviar só este" (o que já subiu não sobe de novo). Devolve os caminhos. */
+   * e "Reenviar" (o que já subiu não sobe de novo). Devolve os caminhos. */
   async function upload(status) {
     if (!files.length) return [];
     const falhas = [];
-    for (const [index, file] of files.entries()) {
+    const total = files.length;
+    for (const [index, file] of [...files].entries()) {
       if (file._saved) continue;
+      file._erro = "";
+      file._pct = 0;
+      render();
       const onProgress = (fraction) => {
-        const percent = Math.round(fraction * 100);
-        if (file._bar) file._bar.style.width = `${percent}%`;
-        if (status) status(`Enviando anexo ${index + 1}/${files.length}… ${percent}%`);
+        progresso(file, fraction);
+        if (status) status(total > 1 ? `Enviando anexo ${index + 1} de ${total}…` : "Enviando anexo…");
       };
       onProgress(0);
       try {
         file._saved = await uploadOne(file, onProgress);
-        file._erro = "";
       } catch (error) {
         file._erro = error.message;
         falhas.push(file.name);
       }
+      file._pct = null;
+      render();
     }
-    render();
     if (falhas.length) {
-      throw new Error(
-        falhas.length === 1
-          ? `O anexo “${falhas[0]}” não subiu. Veja o motivo na lista e reenvie só ele.`
-          : `${falhas.length} anexos não subiram (${falhas.join(", ")}). Reenvie só esses na lista.`,
-      );
+      throw new Error(falhas.length === 1 ? `O anexo “${falhas[0]}” não subiu. Seu pedido continua aqui: reenvie o anexo ou tire da lista.` : `${falhas.length} anexos não subiram. Seu pedido continua aqui: reenvie os anexos ou tire da lista.`);
     }
-    return files.map((file) => file._saved.path);
+    return files.filter((file) => file._saved).map((file) => file._saved.path);
   }
 
   function clear() {
@@ -1905,6 +2425,7 @@ function attachBox({ hint = "", lockKey = "att" } = {}) {
     files.length = 0;
     render();
   }
+
 
   /* Colar (Ctrl+V): nomeia imagem sem nome, evita duplicar a mesma colagem e passa pela mesma validação. */
   let lastPaste = { sig: "", at: 0 };
@@ -1937,43 +2458,45 @@ function attachBox({ hint = "", lockKey = "att" } = {}) {
     }
   }
 
-  return { root, files, add, addPasted, upload, clear, render };
+  return { root: list, files, add, addPasted, upload, clear, render };
 }
 
-/* Soltar um arquivo fora da área não pode abrir o arquivo no lugar da Mesa. */
-(() => {
-  const hasFiles = (event) => event.dataTransfer && [...(event.dataTransfer.types || [])].includes("Files");
-  window.addEventListener("dragover", (event) => {
-    if (hasFiles(event)) event.preventDefault();
-  });
-  window.addEventListener("drop", (event) => {
-    if (hasFiles(event)) event.preventDefault();
-  });
-})();
+const temArquivos = (event) => event.dataTransfer && [...(event.dataTransfer.types || [])].includes("Files");
 
-const mainAttach = attachBox({ hint: "Foto, vídeo, áudio, PDF, texto ou código." });
-$("#clip-field").append(mainAttach.root);
+/* Soltar um arquivo fora do pedido não pode abrir o arquivo no lugar da Mesa: ele vai para o pedido que está na tela. */
+window.addEventListener("dragover", (event) => {
+  if (!temArquivos(event)) return;
+  event.preventDefault();
+  if (!$("#doca").hidden && !$("dialog[open]")) form.classList.add("is-over");
+});
+window.addEventListener("dragleave", (event) => {
+  if (!event.relatedTarget) form.classList.remove("is-over");
+});
+window.addEventListener("drop", (event) => {
+  if (!temArquivos(event)) return;
+  event.preventDefault();
+  form.classList.remove("is-over");
+  if (!$("#doca").hidden && !$("dialog[open]")) anexosDe(contexto).add([...event.dataTransfer.files]);
+});
 
-/* Ctrl+V com arquivo/imagem na área de transferência: vai para o anexo da área onde a pessoa está. */
+$("#anexar-input").addEventListener("change", (event) => {
+  const picked = [...event.target.files];
+  event.target.value = "";
+  anexosDe(contexto).add(picked);
+  promptBox.focus({ preventScroll: true });
+});
+
+/* Ctrl+V com arquivo ou imagem: vai para o pedido que está na tela. */
 document.addEventListener("paste", (event) => {
   const data = event.clipboardData;
-  if (!data) return;
+  if (!data || $("#doca").hidden || $("dialog[open]")) return;
   let picked = [...(data.items || [])].filter((item) => item.kind === "file").map((item) => item.getAsFile()).filter(Boolean);
   if (!picked.length) picked = [...(data.files || [])];
   if (!picked.length) return;
-  const shown = (box) => box && box.root.isConnected && box.root.offsetParent !== null;
   const target = event.target instanceof Element ? event.target : document.body;
-  let box = [fioAtt, agentsAtt, mainAttach].find((item) => {
-    const form = item.root.closest("form");
-    return form && form.contains(target);
-  });
-  if (!box) {
-    if (target.closest("input, textarea, select, [contenteditable]")) return;
-    box = shown(fioAtt) ? fioAtt : shown(mainAttach) ? mainAttach : null;
-  }
-  if (!box) return;
+  if (!form.contains(target) && target.closest("input, textarea, select, [contenteditable]")) return;
   if (!data.getData("text/plain")) event.preventDefault();
-  box.addPasted(picked);
+  anexosDe(contexto).addPasted(picked);
 });
 
 function uploadOne(file, onProgress) {
@@ -1993,7 +2516,7 @@ function uploadOne(file, onProgress) {
       }
       if (request.status === 401) {
         sessaoExpirada();
-        reject(new Error("Sessão expirada — recarregue a página."));
+        reject(new Error("A Mesa foi reiniciada."));
       } else if (request.status >= 200 && request.status < 300 && data.file) resolve(data.file);
       else reject(new Error(data.error || `Falha ao enviar ${file.name} (${request.status})`));
     };
@@ -2022,599 +2545,899 @@ function parseAnexos(prompt) {
   return { texto: text.slice(0, match.index), anexos, dados };
 }
 
-/* Linha curta do histórico: o texto da pessoa e 📎N, sem o bloco de anexos. */
+/* Linha curta do histórico: o texto da pessoa e quantos anexos, sem o bloco de anexos. */
 function promptShort(prompt) {
+  if (String(prompt || "").startsWith(JUNTAR)) return JUNTAR;
   const { texto, anexos } = parseAnexos(prompt);
-  return `${texto.trim().slice(0, 160)}${anexos.length ? ` 📎${anexos.length}` : ""}`;
+  const n = anexos.length;
+  return `${texto.trim().replace(/\s+/g, " ").slice(0, 160)}${n ? ` (${n} ${n === 1 ? "anexo" : "anexos"})` : ""}`.trim();
 }
 
-/* O pedido em nós de tela: o texto da pessoa, a fileira de miniaturas e (recolhido) o texto dos anexos. */
-function promptNodes(prompt, className) {
-  const { texto, anexos, dados } = parseAnexos(prompt);
-  const nodes = [el("p", className, texto.trim())];
-  if (anexos.length) {
-    const row = el("div", "att-sent");
-    for (const item of anexos) {
-      const name = item.path.split("\\").pop().replace(/^[0-9a-f]{8}-/, "");
-      const ext = (name.split(".").pop() || "").toLowerCase();
-      const media = ATT_PREVIEWABLE.has(item.kind);
-      const url = media ? `/api/midia?path=${encodeURIComponent(item.path)}` : "";
-      const cell = el("div", "att-sent-item");
-      cell.append(attThumb({ kind: item.kind, ext, name, url }), el("small", "att-sent-name", name));
-      cell.title = item.path;
-      row.append(cell);
-    }
-    nodes.push(row);
-    if (dados) {
-      const det = el("details", "att-sent-data");
-      det.append(el("summary", "", "Texto dos anexos enviado junto"), el("pre", "", dados));
-      nodes.push(det);
-    }
-    const wrap = el("div", "att-prompt");
-    wrap.append(...nodes);
-    return [wrap];
+/* Miniaturas do que foi junto e, recolhido, o texto dos anexos. */
+function anexosEnviados(anexos, dados) {
+  const row = el("div", "att-sent");
+  for (const item of anexos) {
+    const name = item.path.split("\\").pop().replace(/^[0-9a-f]{8}-/, "");
+    const ext = (name.split(".").pop() || "").toLowerCase();
+    const url = ATT_PREVIEWABLE.has(item.kind) ? `/api/midia?path=${encodeURIComponent(item.path)}` : "";
+    const cell = el("div", "att-sent-item");
+    cell.append(attThumb({ kind: item.kind, ext, name, url }), el("small", "att-sent-name", name));
+    cell.title = item.path;
+    row.append(cell);
   }
-  return nodes;
+  if (!dados) return [row];
+  const det = el("details", "att-sent-data");
+  const pre = el("pre", "", dados);
+  pre.tabIndex = 0;
+  det.append(el("summary", "", "Texto dos anexos, enviado junto"), pre);
+  return [row, det];
 }
 
-/* ---------- envio ---------- */
+/* ---------- pedido: um campo só, com um texto e anexos para cada conversa ---------- */
 
-function buildBody(prompt) {
-  if (mode === "conversa") return { kind: "conversa", prompt };
-  if (mode === "council") return { kind: "council", prompt };
-  if (mode === "chain") return { kind: "chain", prompt, steps: [$("#first").value, $("#second").value] };
-  return {
-    kind: "ask",
-    prompt,
-    provider: $("#provider").value,
-    model: $("#model").value,
-    effort: $("#effort").value,
-  };
+let contexto = "main"; // "main" (começa conversa) ou "fio.<primeira etapa>"
+const caixas = new Map();
+let pedidoAgente = null; // agente escolhido em "Mandar pedido"
+
+function anexosDe(chave) {
+  if (!caixas.has(chave)) caixas.set(chave, attachBox({ lockKey: `att.${chave}` }));
+  return caixas.get(chave);
 }
 
-/* No celular o Estado e a Tarefa ocupam a primeira tela: depois de enviar, leva a pessoa às respostas. */
-function revealResults() {
-  if (!window.matchMedia("(max-width:760px)").matches) return;
-  $(".pane.res").scrollIntoView({ behavior: "auto", block: "start" });
-}
-
-form.addEventListener("submit", (event) => {
-  event.preventDefault();
-  // A trava liga aqui, antes de qualquer await: Ctrl+Enter duas vezes = um envio só.
-  withSendLock("main", async () => {
-    if (main.job && main.job.status === "running") return;
-    let prompt = promptBox.value.trim();
-    if (!prompt) {
-      promptBox.focus();
-      return;
+/* Troca o texto e os anexos do pedido pelos da outra conversa. `herdar`: o trabalho virou conversa e o que estava escrito vai junto. */
+function trocarContexto(chave, { herdar = false } = {}) {
+  if (chave !== contexto) {
+    const texto = promptBox.value;
+    gravarRascunho(contexto, herdar ? "" : texto);
+    let novo = readDraft(chave);
+    if (herdar) {
+      novo = [novo, texto].filter((parte) => parte.trim()).join("\n\n");
+      gravarRascunho(chave, novo);
+      if (caixas.has(contexto)) caixas.set(chave, caixas.get(contexto));
+      caixas.delete(contexto);
     }
-    send.disabled = true;
-    wait.classList.remove("hidden");
-    wait.textContent = "Preparando…";
-    try {
-      const saved = await mainAttach.upload((text) => (wait.textContent = text));
-      const body = buildBody(prompt);
-      if (saved.length) body.anexos = saved;
-      const data = await startJob(body, "main");
-      mainAttach.clear();
-      clearDraft("main");
-      main.baseMs = 0;
-      main.baseAt = Date.now();
-      followMainJob(data.job);
-      revealResults();
-    } catch (error) {
-      send.disabled = false;
-      wait.classList.add("hidden");
-      resultsHeader(mode === "ask" ? "ask" : mode, prompt);
-      results.append(el("p", "err", error.message));
-    }
-  });
-});
+    contexto = chave;
+    if (promptBox.value !== novo) promptBox.value = novo;
+    ultimoPosto = "";
+    if (chave !== "main") pedidoAgente = null;
+    erroPedido("");
+    montarFioModels();
+  }
+  $("#clip-field").replaceChildren(anexosDe(contexto).root);
+  ajustarAltura();
+  pintarQuem();
+  pintarPedido();
+}
 
-promptBox.addEventListener("keydown", (event) => {
-  if (isCtrlEnter(event)) {
-    event.preventDefault();
-    if (sendLocks.has("main") || send.disabled) return;
-    form.requestSubmit();
+const noFio = () => contexto !== "main";
+const donoDoPedido = () => (noFio() ? thread : main);
+
+function erroPedido(texto) {
+  const box = $("#pedido-erro");
+  box.hidden = !texto;
+  box.replaceChildren();
+  if (!texto) return;
+  const corpo = el("div");
+  corpo.append(el("strong", "", "O pedido não foi enviado."), el("span", "", texto));
+  box.append(svg("alerta"), corpo, bIcone("fechar", "Fechar aviso", () => erroPedido("")));
+  anunciar(`O pedido não foi enviado. ${texto}`);
+}
+
+/* Limpa o campo depois do envio, sem apagar o que a pessoa digitou enquanto o anexo subia. */
+function limparPedido(chave, enviado) {
+  anexosDe(chave).clear();
+  if (contexto !== chave) return clearDraft(chave);
+  if (promptBox.value.trim() !== enviado) return undefined;
+  promptBox.value = "";
+  ultimoPosto = "";
+  clearDraft(chave);
+  ajustarAltura();
+  pintarQuem();
+  return undefined;
+}
+
+function enviando(quem, texto) {
+  quem.preparando = texto;
+  pintarPedido();
+}
+
+function pintarPedido() {
+  const quem = donoDoPedido();
+  const rodando = quem.busy;
+  const outro = noFio() && main.busy;
+  tampo.classList.toggle("is-rodando", rodando);
+  cancelButton.hidden = !rodando;
+  cancelButton.disabled = quem.cancelando;
+  $("span", cancelButton).textContent = quem.cancelando ? "Cancelando…" : "Cancelar";
+  resumoMainButton.hidden = !rodando;
+  syncResumoButton(resumoMainButton, quem.job);
+  send.disabled = rodando || Boolean(quem.preparando) || semIA();
+  send.title = semIA() ? "Falta conectar uma IA" : rodando ? "Espere terminar ou cancele" : "Enviar (Ctrl+Enter)";
+  const ultima = thread.alvo === "todos" ? "as duas" : thread.alvo === "equipe" ? "a equipe" : `o ${label(thread.alvo)}`;
+  promptBox.placeholder = semIA()
+    ? "Pode ir escrevendo: o texto fica guardado até conectar uma IA"
+    : pedidoAgente
+      ? `Escreva o pedido para ${pedidoAgente.nome}`
+      : noFio()
+        ? thread.alvo === "equipe" ? "Escreva o que a equipe deve fazer" : `Continue com ${ultima}. Vazio, segue de onde parou`
+        : tela === "inicio" ? "Escreva o pedido, cole um texto ou solte um arquivo aqui" : "Escreva o próximo pedido";
+  const longe = main.busy && !main.showing;
+  wait.disabled = !(longe && (outro || !noFio()));
+  pintarRelogio();
+  renderLamps();
+}
+
+function pintarRelogio() {
+  const quem = donoDoPedido();
+  const tempo = (dono) => clock(decorrido(dono));
+  let texto = "";
+  if (quem.preparando) texto = quem.preparando;
+  else if (quem.busy) texto = quem.nota || (quem === main && !main.showing ? `Trabalhando, ${tempo(main)}. Ver` : tempo(quem));
+  else if (noFio() && main.busy) texto = `Outro pedido, ${tempo(main)}. Ver`;
+  wait.hidden = !texto;
+  if (wait.textContent !== texto) wait.textContent = texto;
+}
+
+/* Um relógio só para a tela inteira. */
+setInterval(() => {
+  if (sessaoAviso || document.hidden || !(main.busy || thread.busy || main.preparando || thread.preparando)) return;
+  pintarRelogio();
+  for (const quem of [main, thread]) {
+    if (!quem.busy || !quem.vista) continue;
+    quem.vista.pendentes.forEach((p) => p.regua.marcar(decorrido(quem) / 1000));
+  }
+}, 1000);
+
+wait.addEventListener("click", () => main.job && main.busy && showRunningJob(main.job));
+
+let focoCancelar = 0;
+
+/* Depois de enviar, o foco vai para Cancelar. Um Enter ainda apertado não cancela o que acabou de sair. */
+function focarCancelar() {
+  if (cancelButton.hidden || ![document.body, promptBox, send].includes(document.activeElement)) return;
+  focoCancelar = Date.now();
+  cancelButton.focus({ preventScroll: true });
+}
+
+cancelButton.addEventListener("click", async (event) => {
+  if (event.detail === 0 && Date.now() - focoCancelar < 700) return;
+  const quem = donoDoPedido();
+  if (!quem.job || !quem.busy || quem.cancelando) return;
+  quem.cancelando = true;
+  pintarPedido();
+  anunciar("Cancelando.");
+  try {
+    await cancelJob(quem.job.id);
+  } catch (error) {
+    quem.cancelando = false;
+    pintarPedido();
+    if (error.status !== 401) toast(`Não consegui cancelar: ${error.message}`);
   }
 });
+resumoMainButton.addEventListener("click", () => pedirResumo(donoDoPedido(), resumoMainButton));
 
-$("#provider").addEventListener("change", () => {
-  fillModels();
+/* ---------- quem responde ---------- */
+
+const QUEM = [
+  { mode: "ask", provider: "auto", nome: "Automático", ajuda: "A Mesa escolhe a IA pelo tipo de pedido", figs: ["claude", "codex"] },
+  { mode: "ask", provider: "claude", nome: "Só o Claude", curto: "Claude", ajuda: "Texto, roteiro, revisão", figs: ["claude"], precisa: ["claude"] },
+  { mode: "ask", provider: "codex", nome: "Só o Codex", curto: "Codex", ajuda: "Imagens, código, planilhas", figs: ["codex"], precisa: ["codex"] },
+  { mode: "council", nome: "Juntas", ajuda: "As duas respondem, lado a lado", figs: ["claude", "codex"], precisa: ["claude", "codex"] },
+  { mode: "conversa", nome: "Conversa", ajuda: "Elas discutem e entregam uma versão só", figs: ["claude", "codex"], precisa: ["claude", "codex"] },
+  { mode: "chain", nome: "Uma depois da outra", ajuda: "A segunda continua o trabalho da primeira", figs: ["claude", "codex"] },
+  { mode: "equipe", nome: "Equipe", ajuda: "Vários agentes dividem o trabalho em etapas", figs: ["claude", "codex"] },
+  { mode: "ask", provider: "cursor", nome: "Cursor", ajuda: "O pedido vai para a fila do Cursor", figs: ["cursor"] },
+];
+const AJUDA_MODO = {
+  council: "Cada IA usa o modelo padrão dela.",
+  conversa: "Você recebe a versão final e pode abrir a discussão.",
+  chain: "O resultado da primeira vai inteiro para a segunda.",
+  equipe: "Marque os agentes logo abaixo do pedido.",
+};
+let mode = "ask";
+const listaQuem = $(".quem-lista");
+
+listaQuem.append(
+  ...QUEM.map((q) => {
+    const b = button("", null, "mode");
+    b.setAttribute("role", "radio");
+    b.dataset.mode = q.mode;
+    b.dataset.provider = q.provider || "";
+    b.append(figs(q.figs), el("strong", "", q.nome), el("small", "", q.ajuda), svg("ok"));
+    q.botao = b;
+    b.addEventListener("click", () => {
+      escolherQuem(q);
+      MesaUI.fecharMenu(true);
+    });
+    b.addEventListener("escolher", () => escolherQuem(q)); // setas do teclado
+    return b;
+  }),
+);
+
+const alvoDe = (q) => (q.mode === "council" ? "todos" : q.mode === "equipe" ? "equipe" : q.mode === "ask" && ["claude", "codex"].includes(q.provider) ? q.provider : null);
+
+function quemAtual() {
+  if (noFio()) return QUEM.find((q) => alvoDe(q) === thread.alvo) || QUEM[1];
+  return QUEM.find((q) => q.mode === mode && (mode !== "ask" || q.provider === $("#provider").value)) || QUEM[0];
+}
+
+function escolherQuem(q) {
+  if (noFio()) return escolherAlvo(alvoDe(q));
+  mode = q.mode;
+  if (mode === "ask" && $("#provider").value !== q.provider) {
+    $("#provider").value = q.provider;
+    fillModels();
+  }
   savePrefs();
-  scheduleRota();
-});
+  pintarQuem();
+  pintarPedido();
+  return undefined;
+}
 
-/* ---------- "Vai para:" o que o Automático entendeu, ao lado do Enviar ---------- */
+/* Quem responde só nesta conversa: não muda a escolha guardada para os próximos pedidos. */
+function escolherAlvo(alvo) {
+  if (!alvo) return;
+  thread.alvo = alvo;
+  pintarQuem();
+  pintarPedido();
+  if (thread.ctx) thread.ctx.refresh();
+}
 
+/* As duas linhas de modelo desta conversa. Ficam montadas enquanto a conversa for a mesma, para guardar a escolha. */
+function montarFioModels() {
+  const caixa = $("#fio-models");
+  caixa.replaceChildren();
+  if (!noFio()) return;
+  for (const ia of ["claude", "codex"]) {
+    const { model, effort } = modeloDoFio(ia);
+    const row = el("div", "fio-model-row");
+    row.dataset.provider = ia;
+    const nome = el("b");
+    nome.append(fig(ia), label(ia));
+    const selModel = modelSelect(ia, model, "campo fio-model");
+    const selEffort = effortSelect(effort, "campo fio-effort", label(ia));
+    for (const sel of [selModel, selEffort]) sel.addEventListener("change", pintarQuem);
+    row.append(nome, selModel, selEffort);
+    caixa.append(row);
+  }
+}
+
+function pintarQuem() {
+  const fio = noFio();
+  const q = quemAtual();
+  for (const item of QUEM) {
+    const on = item === q;
+    const falta = (item.precisa || []).find((ia) => !disponivel(ia));
+    const b = item.botao;
+    b.hidden = fio && !alvoDe(item);
+    b.disabled = Boolean(falta) && !on;
+    b.title = falta ? `O ${label(falta)} não foi encontrado neste computador` : "";
+    b.classList.toggle("is-on", on);
+    b.setAttribute("aria-checked", String(on));
+    b.tabIndex = on ? 0 : -1;
+  }
+  const chainFigs = [$("#first").value, $("#second").value];
+  $("#quem-marcas").replaceChildren(...(q.mode === "chain" ? chainFigs : q.figs).map((ia) => fig(ia)));
+  $("#quem-nome").textContent = q.curto || q.nome;
+  $("#quem-btn").setAttribute("aria-label", `Quem responde: ${q.nome}`);
+  $("#quem-btn").hidden = Boolean(pedidoAgente);
+  $("#ask-row").hidden = fio || q.mode !== "ask" || q.provider === "auto";
+  $("#chain-row").hidden = q.mode !== "chain";
+  $("#fio-models").hidden = !fio || q.mode === "equipe";
+  $$(".fio-model-row").forEach((row) => (row.hidden = thread.alvo !== "todos" && row.dataset.provider !== thread.alvo));
+  $("#mode-help").textContent = fio
+    ? q.mode === "equipe" ? AJUDA_MODO.equipe : ""
+    : q.mode === "ask" ? { auto: "No automático, a Mesa também escolhe o modelo e o esforço.", cursor: "A resposta aparece no Cursor, não aqui." }[q.provider] || "" : AJUDA_MODO[q.mode];
+  const equipe = $("#equipe-row");
+  const abrirEquipe = q.mode === "equipe" && !pedidoAgente;
+  if (abrirEquipe && equipe.hidden) pintarEquipe();
+  equipe.hidden = !abrirEquipe;
+  pintarAgenteAlvo();
+  pintarRotaFixa(q);
+}
+
+/* À direita da escolha: para onde o pedido vai. */
 const rotaBox = $("#rota");
 let rotaTimer = null;
 let rotaSeq = 0;
+let rotaAtual = null; // {texto, provider, model}
+
+function pintarRotaFixa(q) {
+  const auto = !noFio() && !pedidoAgente && q.mode === "ask" && q.provider === "auto";
+  const texto = promptBox.value.trim();
+  if (auto && texto) {
+    if (!rotaAtual || rotaAtual.texto !== texto.slice(0, 1500)) scheduleRota();
+    return;
+  }
+  clearTimeout(rotaTimer);
+  rotaSeq += 1;
+  rotaAtual = null;
+  let linha = "";
+  if (pedidoAgente) linha = agentMeta(pedidoAgente);
+  else if (noFio()) {
+    if (thread.alvo === "equipe") linha = nAgentes();
+    else if (thread.alvo !== "todos") {
+      const m = modeloDoFio(thread.alvo);
+      linha = modeloEsforco(m.model, m.effort);
+    }
+  } else if (auto) linha = tela === "inicio" ? "Ctrl+Enter envia" : "";
+  else if (q.mode === "ask" && q.provider !== "cursor") linha = modeloEsforco($("#model").value, $("#effort").value);
+  else if (q.mode === "equipe") linha = nAgentes();
+  rotaBox.replaceChildren(linha);
+  rotaBox.title = linha;
+}
 
 function scheduleRota() {
   clearTimeout(rotaTimer);
   rotaTimer = setTimeout(paintRota, 350);
 }
 
+/* Automático: mostra a IA que a Mesa vai escolher e deixa trocar. */
 async function paintRota() {
-  if (!rotaBox) return;
-  const auto = mode === "ask" && $("#provider").value === "auto";
-  const texto = promptBox.value.trim();
-  if (!auto || !texto) {
-    rotaBox.classList.add("hidden");
-    return;
-  }
+  const texto = promptBox.value.trim().slice(0, 1500);
   const seq = ++rotaSeq;
-  let data;
+  let rota;
   try {
-    data = await api(`/api/rota?prompt=${encodeURIComponent(texto.slice(0, 1500))}`);
+    rota = (await api(`/api/rota?prompt=${encodeURIComponent(texto)}`)).rota;
   } catch (error) {
     return;
   }
-  if (seq !== rotaSeq || !data.rota) return; // chegou uma digitação mais nova
-  const rota = data.rota;
-  const nome = (modelOptions(rota.provider).find(([value]) => value === rota.model) || [])[1] || rota.model;
-  rotaBox.innerHTML = "";
-  rotaBox.append(el("span", "", "Vai para: "), el("strong", `who ${rota.provider}`, `${label(rota.provider)} · ${nome}`));
-  rotaBox.append(el("span", "rota-porque", ` — ${rota.porque}`));
-  rotaBox.append(
-    button("Trocar", () => {
-      $("#provider").value = rota.provider === "codex" ? "codex" : "claude";
-      fillModels(rota.model);
-      savePrefs();
-      scheduleRota();
-      $("#provider").focus();
-    }, "rota-trocar"),
-  );
-  rotaBox.classList.remove("hidden");
+  if (seq !== rotaSeq || !rota) return; // chegou uma digitação mais nova
+  rotaAtual = { texto, provider: rota.provider, model: rota.model };
+  const linha = `Vai para o ${label(rota.provider)}, ${nomeModelo(rota.model)}`;
+  rotaBox.replaceChildren(linha);
+  rotaBox.title = rota.porque ? `${linha}. Motivo: ${rota.porque}` : linha;
 }
 
 promptBox.addEventListener("input", () => {
-  saveDraft("main", promptBox.value);
-  scheduleRota();
+  saveDraft(contexto, promptBox.value);
+  if (!$("#pedido-erro").hidden) erroPedido("");
+  pintarRotaFixa(quemAtual());
+  if (thread.ctx && noFio()) thread.ctx.refresh();
 });
-for (const id of ["#model", "#effort", "#first", "#second"]) $(id).addEventListener("change", savePrefs);
+promptBox.addEventListener("keydown", (event) => {
+  if (!isCtrlEnter(event)) return;
+  event.preventDefault();
+  if (!event.repeat && !send.disabled) form.requestSubmit();
+});
+$("#provider").addEventListener("change", () => {
+  mode = "ask";
+  fillModels();
+  savePrefs();
+  pintarQuem();
+  pintarPedido();
+});
+for (const id of ["#model", "#effort", "#first", "#second"]) {
+  $(id).addEventListener("change", () => {
+    savePrefs();
+    pintarQuem();
+  });
+}
 
-/* ---------- histórico ---------- */
+/* ---------- envio ---------- */
 
-const history = $("#history");
-const historySearch = $("#history-search");
-let activeRunId = null;
-let searchTimer = null;
-let historyTimer = null;
-
-let historySeq = 0;
-let historyStale = false;
-
-async function loadHistory() {
-  const query = historySearch.value.trim();
-  const seq = ++historySeq;
-  let data;
-  try {
-    data = await api(`/api/history?limit=30${query ? `&q=${encodeURIComponent(query)}` : ""}`);
-  } catch (error) {
-    if (seq !== historySeq) return;
-    history.innerHTML = `<li class="info"><small>Histórico indisponível: ${escapeHtml(error.message)}</small></li>`;
+form.addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (send.disabled) return;
+  const prompt = promptBox.value.trim();
+  if (noFio() && thread.alvo !== "equipe") {
+    startSeguir({ prompt, alvo: thread.alvo, doPedido: true });
     return;
   }
-  if (seq !== historySeq) return; // uma busca mais nova já foi pedida
-  let running = [];
-  try {
-    running = ((await api("/api/jobs")).jobs || []).filter((job) => job.status === "running" && job.kind !== "continuar");
-  } catch (error) {
-    running = [];
-  }
-  if (seq !== historySeq) return;
-  const focusKey = document.activeElement && history.contains(document.activeElement) ? document.activeElement.dataset.key : null;
-  const restoreFocus = () => {
-    if (!focusKey) return;
-    const back = history.querySelector(`[data-key="${CSS.escape(focusKey)}"]`);
-    if (back) back.focus({ preventScroll: true });
-  };
-  history.innerHTML = "";
-  const runs = data.runs || [];
-  const busyRoots = new Set(running.filter((job) => job.raiz != null).map((job) => job.raiz));
-  for (const job of running) {
-    const item = el("li", "is-running");
-    item.tabIndex = 0;
-    item.setAttribute("role", "button");
-    item.dataset.key = `job.${job.id}`;
-    const head = el("div", "h-head");
-    head.append(el("span", "h-state run", "rodando"), el("strong", "", `${title(job.kind)}${job.raiz != null ? ` · ↳ #${job.raiz}` : ""}`));
-    head.append(el("small", "", `há ${clock(job.elapsed_ms || 0)} · clique para ver`));
-    item.append(head, el("div", "h-text", promptShort(job.prompt)));
-    item.addEventListener("click", () => showRunningJob(job));
-    item.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        showRunningJob(job);
-      }
-    });
-    history.appendChild(item);
-  }
-  clearTimeout(historyTimer);
-  if (running.length) {
-    historyTimer = setTimeout(() => {
-      if (document.hidden) historyStale = true; // aba escondida: espera voltar
-      else loadHistory();
-    }, 15000);
-  }
-  if (!runs.length) {
-    if (!running.length) history.innerHTML = `<li class="info"><small>${query ? "Nada encontrado." : "Nenhuma operação ainda."}</small></li>`;
-    restoreFocus();
+  if (!prompt) {
+    promptBox.focus();
+    if (anexosDe(contexto).files.length) erroPedido("Escreva o que fazer com o anexo.");
     return;
   }
-  for (const run of runs) {
-    const item = el("li");
-    item.tabIndex = 0;
-    item.setAttribute("role", "button");
-    item.dataset.key = `run.${run.id}`;
-    if (run.id === activeRunId) item.classList.add("is-on");
-    const head = el("div", "h-head");
-    const followUp = run.raiz != null && run.raiz !== run.id;
-    if (followUp) item.classList.add("is-follow");
-    head.append(
-      el("span", `h-state ${run.ok ? "ok" : "bad"}`, run.ok ? "ok" : "erro"),
-      el("strong", "", `#${run.id} ${title(run.op)}`),
-    );
-    if (followUp) head.append(el("span", "h-thread", `↳ #${run.raiz}`));
-    if (busyRoots.has(run.id)) head.append(el("span", "h-state run", "IA trabalhando"));
-    head.append(el("small", "", localWhen(run.created_at)));
-    const remove = button(
-      "×",
-      async (event) => {
-        event.stopPropagation();
-        const escolha = await perguntarApagar(run, followUp);
-        if (!escolha) return;
-        try {
-          await api("/api/history/apagar", { method: "POST", json: { id: run.id, tudo: escolha === "tudo" } });
-          if (activeRunId === run.id || escolha === "tudo") activeRunId = null;
-          await loadHistory();
-        } catch (error) {
-          toast(error.message);
-        }
-      },
-      "h-del",
-    );
-    remove.title = "Apagar esta operação";
-    remove.setAttribute("aria-label", `Apagar operação ${run.id}`);
-    head.append(remove);
-    item.append(head, el("div", "h-text", promptShort(run.prompt)));
-    if (run.achado && query) item.append(achadoLine(run.achado, query));
-    if (run.continuacoes) head.insertBefore(el("span", "h-thread", `${run.continuacoes} continuação${run.continuacoes > 1 ? "ões" : ""}`), head.querySelector("small"));
-    const open = () => {
-      activeRunId = run.id;
-      main.showing = false;
-      $$("#history li").forEach((node) => node.classList.toggle("is-on", node === item));
-      markHouse(null);
-      stopChatLive();
-      renderRun(run);
-      openFio(run.id, run);
-    };
-    item.addEventListener("click", open);
-    item.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        open();
-      }
-    });
-    history.appendChild(item);
-  }
-  restoreFocus();
-}
-
-/* Trecho onde a busca achou (resposta, resumo, arquivo), com a palavra destacada. */
-function achadoLine(achado, query) {
-  const line = el("div", "h-achado");
-  line.append(el("small", "h-onde", `${achado.onde}: `));
-  const text = String(achado.trecho || "");
-  const lower = text.toLowerCase();
-  const needle = query.toLowerCase();
-  let pos = 0;
-  while (pos < text.length) {
-    const hit = lower.indexOf(needle, pos);
-    if (hit < 0 || !needle) {
-      line.append(document.createTextNode(text.slice(pos)));
-      break;
-    }
-    line.append(document.createTextNode(text.slice(pos, hit)));
-    line.append(el("mark", "", text.slice(hit, hit + needle.length)));
-    pos = hit + needle.length;
-  }
-  return line;
-}
-
-/* Apagar: se a conversa tem continuações, pergunta se é só esta etapa ou a conversa inteira. */
-function perguntarApagar(run, followUp) {
-  if (!run.continuacoes && !followUp) {
-    return confirmar({
-      titulo: `Apagar #${run.id}?`,
-      texto: "A operação sai do histórico. Isso não pode ser desfeito.",
-      ok: "Apagar",
-      perigo: true,
-    }).then((sim) => (sim ? "etapa" : null));
-  }
-  return new Promise((resolve) => {
-    const before = document.activeElement;
-    const dialog = el("dialog", "apagar-dialog");
-    const textoEtapa = run.continuacoes
-      ? `Apagar só esta etapa (as ${run.continuacoes} continuações ficam, e a primeira vira o começo da conversa)`
-      : "Apagar só esta etapa (o resto da conversa fica)";
-    dialog.append(
-      el("strong", "", `Apagar #${run.id}?`),
-      el("p", "", run.continuacoes ? "Esta conversa tem continuações." : `Esta etapa faz parte da conversa #${run.raiz}.`),
-    );
-    let closed = false;
-    const done = (value) => {
-      if (closed) return;
-      closed = true;
-      dialog.close();
-      dialog.remove();
-      if (before && before.isConnected && before.focus) before.focus();
-      resolve(value);
-    };
-    const actions = el("div", "apagar-acoes");
-    const cancelar = button("Cancelar", () => done(null));
-    actions.append(
-      button(textoEtapa, () => done("etapa")),
-      button("Apagar a conversa inteira", () => done("tudo"), "danger"),
-      cancelar,
-    );
-    dialog.append(actions);
-    dialog.addEventListener("cancel", (event) => {
-      event.preventDefault();
-      done(null);
-    });
-    document.body.append(dialog);
-    dialog.showModal();
-    cancelar.focus();
-  });
-}
-
-historySearch.addEventListener("input", () => {
-  clearTimeout(searchTimer);
-  searchTimer = setTimeout(loadHistory, 300);
-});
-$("#refresh").addEventListener("click", loadHistory);
-
-/* Recolher o histórico libera a altura para as respostas (a escolha fica lembrada). */
-const HISTORY_COLLAPSED_KEY = "mesa.historico.recolhido";
-
-function setHistoryCollapsed(collapsed, persist = true) {
-  const toggle = $("#history-toggle");
-  $(".pane.log").classList.toggle("is-collapsed", collapsed);
-  toggle.setAttribute("aria-expanded", String(!collapsed));
-  toggle.textContent = collapsed ? "▴" : "▾";
-  toggle.title = collapsed ? "Mostrar o histórico" : "Recolher o histórico";
-  if (!persist) return;
-  try {
-    localStorage.setItem(HISTORY_COLLAPSED_KEY, collapsed ? "1" : "0");
-  } catch (error) {
-    /* armazenamento bloqueado */
-  }
-}
-
-$("#history-toggle").addEventListener("click", () => {
-  setHistoryCollapsed(!$(".pane.log").classList.contains("is-collapsed"));
+  enviarPrincipal(prompt);
 });
 
-/* ---------- alça do histórico: arrastar (mouse/toque), setas, duplo clique restaura, altura lembrada ---------- */
-(() => {
-  const handle = $("#log-resizer");
-  const pane = $(".pane.log");
-  const main = handle && handle.parentElement;
-  if (!handle || !pane || !main) return;
-  const KEY = "mesa.historico.altura";
-  const MIN = 80;
-  const STEP = 24;
-  const limits = () => ({ min: MIN, max: Math.max(MIN + 40, Math.floor(main.clientHeight * 0.7)) });
-  const phone = () => window.matchMedia("(max-width:760px)").matches;
-  let current = null;
+/* Monta o corpo do envio. Devolve [corpo, quem deve responder] ou lança um aviso para a pessoa. */
+function corpoDoPedido(prompt) {
+  if (pedidoAgente) {
+    const { provider, model, effort } = modeloDoAgente(pedidoAgente);
+    return [{ kind: "ask", prompt, provider, model, effort, system: pedidoAgente.papel || "" }, [{ ia: provider, meta: modeloEsforco(model, effort) }]];
+  }
+  if (quemAtual().mode === "equipe") {
+    const agentes = agentsState.list.map((agent) => agent.id).filter((id) => agentsState.chosen.has(id));
+    if (!agentes.length) throw new Error("Marque pelo menos um agente da equipe.");
+    const trocas = Object.fromEntries(Object.entries(agentsState.trocas).filter(([id]) => agentes.some(agente => String(agente) === id)));
+    return [{ kind: "orquestrar", objetivo: prompt, agentes, juntar: agentsState.juntar, aprovar: agentsState.aprovar, run_id: noFio() && agentsState.contexto ? thread.lastId : null, trocas }, null];
+  }
+  if (mode === "conversa") return [{ kind: "conversa", prompt }, [{ ia: "" }]];
+  if (mode === "council") return [{ kind: "council", prompt }, [{ ia: "claude" }, { ia: "codex" }]];
+  if (mode === "chain") return [{ kind: "chain", prompt, steps: [$("#first").value, $("#second").value] }, [{ ia: $("#first").value }]];
+  const provider = $("#provider").value;
+  const body = { kind: "ask", prompt, provider, model: $("#model").value, effort: $("#effort").value };
+  if (provider !== "auto") return [body, [{ ia: provider, meta: provider === "cursor" ? "" : modeloEsforco(body.model, body.effort) }]];
+  const rota = rotaAtual && rotaAtual.texto === prompt.slice(0, 1500) ? rotaAtual : null;
+  return [body, [rota ? { ia: rota.provider, meta: nomeModelo(rota.model) } : { ia: "" }]];
+}
 
-  const aria = (value) => {
-    const { min, max } = limits();
-    handle.setAttribute("aria-valuemin", String(min));
-    handle.setAttribute("aria-valuemax", String(max));
-    handle.setAttribute("aria-valuenow", String(Math.round(value == null ? pane.getBoundingClientRect().height : value)));
-  };
-  const apply = (px, persist) => {
-    if (px == null) {
-      current = null;
-      pane.classList.remove("has-h");
-      pane.style.removeProperty("--log-h");
-      aria(null);
-      if (persist) {
-        try {
-          localStorage.removeItem(KEY);
-        } catch (error) {
-          /* armazenamento bloqueado */
-        }
-      }
-      return;
-    }
-    const { min, max } = limits();
-    current = Math.min(max, Math.max(min, Math.round(px)));
-    pane.style.setProperty("--log-h", `${current}px`);
-    pane.classList.add("has-h");
-    aria(current);
-    if (persist) {
-      try {
-        localStorage.setItem(KEY, String(current));
-      } catch (error) {
-        /* armazenamento bloqueado */
-      }
-    }
-  };
-
-  let drag = null;
-  handle.addEventListener("pointerdown", (event) => {
-    if (phone() || pane.classList.contains("is-collapsed") || (event.pointerType === "mouse" && event.button !== 0)) return;
-    drag = { y: event.clientY, h: pane.getBoundingClientRect().height };
-    handle.setPointerCapture(event.pointerId);
-    handle.classList.add("is-drag");
-    document.body.classList.add("is-resizing");
-    event.preventDefault();
-  });
-  handle.addEventListener("pointermove", (event) => {
-    if (!drag) return;
-    apply(drag.h + (drag.y - event.clientY), false);
-  });
-  const stop = (event) => {
-    if (!drag) return;
-    drag = null;
-    handle.classList.remove("is-drag");
-    document.body.classList.remove("is-resizing");
+function enviarPrincipal(prompt) {
+  // A trava liga aqui, antes de qualquer await: Ctrl+Enter duas vezes = um envio só.
+  return withSendLock("main", async () => {
+    if (main.busy) return erroPedido("Já tem um pedido rodando. Espere terminar ou cancele.");
+    const chave = contexto;
+    const dono = donoDoPedido();
+    const box = anexosDe(chave);
+    erroPedido("");
+    let data;
+    let quem;
     try {
-      handle.releasePointerCapture(event.pointerId);
+      let body;
+      [body, quem] = corpoDoPedido(prompt);
+      enviando(dono, "Preparando…");
+      const anexos = await box.upload((texto) => enviando(dono, texto));
+      if (anexos.length) body.anexos = anexos;
+      data = await startJob(body, "main");
     } catch (error) {
-      /* já solto */
+      enviando(dono, "");
+      if (error.status !== 401) erroPedido(error.message);
+      return undefined;
     }
-    if (current != null) apply(current, true);
-  };
-  handle.addEventListener("pointerup", stop);
-  handle.addEventListener("pointercancel", stop);
-  handle.addEventListener("dblclick", () => apply(null, true));
-  handle.addEventListener("keydown", (event) => {
-    const base = current != null ? current : pane.getBoundingClientRect().height;
-    const { min, max } = limits();
-    let next = null;
-    if (event.key === "ArrowUp") next = base + STEP * (event.shiftKey ? 4 : 1);
-    else if (event.key === "ArrowDown") next = base - STEP * (event.shiftKey ? 4 : 1);
-    else if (event.key === "Home") next = max;
-    else if (event.key === "End") next = min;
-    else if (event.key === "Enter" || event.key === "Escape") {
-      if (event.key === "Escape") return;
-      apply(null, true);
-      event.preventDefault();
-      return;
-    }
-    if (next == null) return;
-    event.preventDefault();
-    apply(next, true);
+    dono.preparando = "";
+    if (quem) esperados.set(data.job.id, quem);
+    limparPedido(chave, prompt);
+    pedidoAgente = null;
+    activeRunId = null;
+    marcarHistorico();
+    anunciar("Trabalho iniciado.");
+    const mostrar = tela !== "casa";
+    followMainJob(data.job, { mostrar });
+    if (mostrar) focarCancelar();
+    loadHistory();
+    return undefined;
   });
-  window.addEventListener("resize", () => {
-    if (current != null) apply(current, false);
-    else aria(null);
-  });
-  try {
-    const saved = Number(localStorage.getItem(KEY));
-    if (Number.isFinite(saved) && saved > 0) apply(saved, false);
-    else aria(null);
-  } catch (error) {
-    aria(null);
-  }
-})();
-
-/* ---------- seções (casa) ---------- */
-
-/* Marca o botão da seção aberta (null = nenhuma) e mostra o "← Respostas" só quando há seção aberta. */
-function markHouse(kind) {
-  $$(".bar-actions button").forEach((item) => {
-    const on = Boolean(kind) && item.dataset.house === kind;
-    item.classList.toggle("is-on", on);
-    item.setAttribute("aria-pressed", String(on));
-  });
-  $("#bar-voltar").classList.toggle("hidden", !kind);
 }
 
-async function showHouse(kind) {
+/* ---------- equipe: agentes que participam do pedido ---------- */
+
+const AGENTS_PICK_KEY = "mesa.agentes.escolhidos";
+const agentsState = {
+  list: [],
+  error: "",
+  chosen: null, // Set de ids marcados
+  trocas: {}, // {id: {model, effort}} só para esta vez
+  juntar: true,
+  contexto: true,
+  aprovar: false,
+  ajustes: {}, // o que mudar em cada etapa (sobrevive ao redesenho)
+};
+
+const nAgentes = () => {
+  const n = agentsState.chosen ? agentsState.chosen.size : 0;
+  return `${n} ${n === 1 ? "agente" : "agentes"}`;
+};
+const modeloDoAgente = (agent) => {
+  const troca = agentsState.trocas[agent.id] || {};
+  return { provider: agent.provider, model: troca.model || agent.model || "", effort: troca.effort || agent.effort || "" };
+};
+const agentMeta = (agent) => {
+  const m = modeloDoAgente(agent);
+  return [label(agent.provider), modeloEsforco(m.model, m.effort)].filter(Boolean).join(", ");
+};
+
+async function loadAgents() {
+  try {
+    agentsState.list = (await api("/api/agents")).agents || [];
+    agentsState.error = "";
+  } catch (error) {
+    agentsState.error = error.message;
+  }
+  const ids = agentsState.list.map((agent) => agent.id);
+  const saved = agentsState.chosen ? [...agentsState.chosen] : readPart(AGENTS_PICK_KEY).ids;
+  agentsState.chosen = new Set(Array.isArray(saved) ? saved.filter((id) => ids.includes(id)) : ids);
+  if (!agentsState.chosen.size && !Array.isArray(saved)) agentsState.chosen = new Set(ids);
+  pintarEquipe();
+  pintarQuem();
+}
+
+const saveChosen = () => savePart(AGENTS_PICK_KEY, { ids: [...(agentsState.chosen || [])] });
+
+function marcacao(texto, chave) {
+  const rotulo = el("label", "orq-check");
+  const box = el("input");
+  box.type = "checkbox";
+  box.checked = agentsState[chave];
+  box.addEventListener("change", () => (agentsState[chave] = box.checked));
+  rotulo.append(box, el("span", "", texto));
+  return rotulo;
+}
+
+function pintarEquipe() {
+  const row = $("#equipe-row");
+  const aberto = $(".orq-trocas", row)?.open || false;
+  row.replaceChildren();
+  if (agentsState.error) row.append(el("p", "err-texto", agentsState.error));
+  const chips = el("div", "orq-chips");
+  chips.setAttribute("role", "group");
+  chips.setAttribute("aria-label", "Agentes que participam");
+  for (const agent of agentsState.list) {
+    const chip = button("", () => {
+      const on = !agentsState.chosen.delete(agent.id);
+      if (on) agentsState.chosen.add(agent.id);
+      chip.classList.toggle("is-on", on);
+      chip.setAttribute("aria-pressed", String(on));
+      saveChosen();
+      paintTrocas(trocas);
+      pintarRotaFixa(quemAtual());
+    }, `chip ${agent.provider}`);
+    const on = agentsState.chosen.has(agent.id);
+    chip.classList.toggle("is-on", on);
+    chip.setAttribute("aria-pressed", String(on));
+    if (agent.papel) chip.title = String(agent.papel).slice(0, 240);
+    chip.append(fig(agent.provider), agent.nome);
+    chips.append(chip);
+  }
+  if (!agentsState.list.length) chips.append(el("span", "suave", "Nenhum agente ainda."), button("Criar agente", () => abrirCasa("agentes", { novo: true }), "b-linha"));
+  const opts = el("div", "orq-opts");
+  opts.append(marcacao("Juntar tudo no fim", "juntar"), marcacao("Esperar minha aprovação entre etapas", "aprovar"));
+  if (noFio()) opts.append(marcacao("Usar esta conversa como contexto", "contexto"));
+  const trocas = el("details", "orq-trocas");
+  trocas.open = aberto;
+  const sum = el("summary", "", "Trocar modelo só desta vez");
+  sum.append(svg("abre"));
+  trocas.append(sum, el("div", "orq-trocas-body"));
+  paintTrocas(trocas);
+  row.append(chips, opts, trocas);
+}
+
+function paintTrocas(details) {
+  const body = $(".orq-trocas-body", details);
+  body.replaceChildren();
+  const chosen = agentsState.list.filter((agent) => agentsState.chosen.has(agent.id));
+  if (!chosen.length) body.append(el("small", "", "Marque pelo menos um agente."));
+  for (const agent of chosen) {
+    const atual = modeloDoAgente(agent);
+    const row = el("div", "troca-row");
+    const nome = el("span", "troca-nome");
+    nome.append(fig(agent.provider), agent.nome);
+    const model = modelSelect(agent.provider, atual.model, "campo troca-model", agent.nome);
+    const effort = effortSelect(atual.effort, "campo troca-effort", agent.nome);
+    const update = () => {
+      const changed = model.value !== (agent.model || "") || effort.value !== (agent.effort || "");
+      if (changed) agentsState.trocas[agent.id] = { model: model.value, effort: effort.value };
+      else delete agentsState.trocas[agent.id];
+    };
+    model.addEventListener("change", update);
+    effort.addEventListener("change", update);
+    row.append(nome, model, effort);
+    body.append(row);
+  }
+}
+
+/* "Para: Roteirista" em cima do campo, quando o pedido vai para um agente só. */
+function pintarAgenteAlvo() {
+  let linha = $(".agente-alvo", form);
+  if (!pedidoAgente) return linha && linha.remove();
+  if (!linha) {
+    linha = el("div", "agente-alvo");
+    $("#clip-field").before(linha);
+  }
+  linha.replaceChildren(fig(pedidoAgente.provider), el("span", "", `Para: ${pedidoAgente.nome}`), bIcone("fechar", "Não mandar para este agente", () => {
+    pedidoAgente = null;
+    pintarQuem();
+    pintarPedido();
+    promptBox.focus();
+  }));
+  return linha;
+}
+
+async function mandarAgente(agent) {
+  if (!(await novoPedido({ foco: false }))) return;
+  pedidoAgente = agent;
+  pintarQuem();
+  pintarPedido();
+  promptBox.focus();
+}
+
+/* ---------- etapas da equipe ---------- */
+
+const ESTADO_PLANO = {
+  fila: "Na fila",
+  trabalhando: "Trabalhando",
+  pronto: "Pronto",
+  erro: "Erro",
+  cancelado: "Cancelado",
+  pulado: "Pulado",
+  aguardando: "Espera você",
+  desatualizada: "Desatualizada",
+};
+
+function etapaNode(tarefa) {
+  const item = el("li", `tarefa ${tarefa.provider || ""} ${tarefa.estado}`);
+  const quem = el("div", "tarefa-quem");
+  quem.append(fig(tarefa.provider, tarefa.estado === "fila" ? "vazia" : ""), el("strong", "", tarefa.agente), el("span", "tarefa-titulo", tarefa.titulo));
+  item.append(quem);
+  return item;
+}
+
+function etapaInfo(tarefa) {
+  const info = el("div", "tarefa-info");
+  const deps = (tarefa.depende_de || []).map((dep) => dep + 1);
+  if (deps.length && tarefa.estado === "fila") info.append(el("span", "", `Depois ${deps.length > 1 ? "das etapas" : "da etapa"} ${deps.join(" e ")}`));
+  if (tarefa.refeita) info.append(el("span", "", tarefa.refeita === 1 ? "Refeita 1 vez" : `Refeita ${tarefa.refeita} vezes`));
+  if (tarefa.ms != null) info.append(el("span", "tarefa-ms", clock(tarefa.ms)));
+  info.append(el("span", "tarefa-estado", ESTADO_PLANO[tarefa.estado] || tarefa.estado));
+  return info;
+}
+
+/* Linha do tempo: só quando o servidor disser quando cada etapa começou (`inicio_ms`, contado do começo do trabalho). */
+function linhaDoTempo(plano, totalMs) {
+  const comecou = plano.filter((t) => typeof t.inicio_ms === "number");
+  if (!comecou.length || plano.some((t) => !["fila", "pulado", "cancelado"].includes(t.estado) && typeof t.inicio_ms !== "number")) return null;
+  const fim = (t) => t.inicio_ms + (t.ms != null ? t.ms : Math.max(0, totalMs - t.inicio_ms));
+  const escala = Math.max(30000, totalMs, ...comecou.map(fim)) * 1.12;
+  const passo = [10, 30, 60, 120, 300, 600, 1800, 3600].find((s) => escala / 1000 / s <= 6) || 7200;
+  const list = el("ol", "trilhas");
+  const regua = el("li", "trilha-regua");
+  regua.setAttribute("aria-hidden", "true");
+  for (let s = 0; s * 1000 < escala * 0.95; s += passo) {
+    const marca = el("span");
+    marca.style.left = `${((s * 1000) / escala) * 100}%`;
+    marca.append(el("b", "", clock(s * 1000)));
+    regua.append(marca);
+  }
+  list.append(regua);
+  for (const tarefa of plano) {
+    const item = etapaNode(tarefa);
+    const faixa = el("div", "faixa");
+    const barra = el("i", "", [ESTADO_PLANO[tarefa.estado] || tarefa.estado, tarefa.ms != null ? clock(tarefa.ms) : ""].filter(Boolean).join(", "));
+    const de = typeof tarefa.inicio_ms === "number" ? (tarefa.inicio_ms / escala) * 100 : 82;
+    const ate = typeof tarefa.inicio_ms === "number" ? (fim(tarefa) / escala) * 100 : 100;
+    barra.style.setProperty("--de", Math.min(de, 84));
+    barra.style.setProperty("--ate", Math.min(100, Math.max(ate, de + 16)));
+    faixa.append(barra);
+    item.append(faixa);
+    list.append(item);
+  }
+  return list;
+}
+
+function planoTopo(texto) {
+  const head = el("div", "plano-head");
+  head.append(el("h3", "", "Etapas da equipe"), el("span", "plano-estado", texto));
+  return head;
+}
+
+/* Plano ao vivo: cada etapa com o agente, o estado e o tempo. */
+function paintPlano(vista, job) {
+  const box = vista.plano;
+  const plano = job.plano || [];
+  const running = job.status === "running";
+  const prontas = plano.filter((t) => t.estado === "pronto").length;
+  const texto = plano.length ? `${prontas} de ${plano.length} ${prontas === 1 ? "pronta" : "prontas"}` : running ? "Dividindo o trabalho em etapas…" : "Sem etapas.";
+  const tempo = linhaDoTempo(plano, job.elapsed_ms || 0);
+  const list = tempo || el("ol", "trilhas em-lista");
+  if (!tempo) {
+    for (const tarefa of plano) {
+      const item = etapaNode(tarefa);
+      item.append(etapaInfo(tarefa));
+      list.append(item);
+    }
+  }
+  box.replaceChildren(planoTopo(texto), ...(plano.length ? [list] : []));
+  const tarefa = running ? plano.find((t) => t.estado === "aguardando") : null;
+  pintarAprovacao(vista, job, tarefa);
+}
+
+/* Etapa pronta esperando a pessoa. O bloco fica em cima do resultado da etapa e não é redesenhado enquanto ela digita. */
+function pintarAprovacao(vista, job, tarefa) {
+  const sig = tarefa ? `${tarefa.indice}.${tarefa.refeita || 0}` : "";
+  if (vista.aprovarSig === sig) return;
+  vista.aprovarSig = sig;
+  if (vista.aprovar) vista.aprovar.forEach((node) => node.remove());
+  vista.aprovar = null;
+  if (!tarefa) return;
+  const row = el("div", "aprovar");
+  const ajuste = el("input", "campo tarefa-ajuste");
+  const chave = `${job.id}.${tarefa.indice}`;
+  ajuste.placeholder = "O que mudar, se for refazer";
+  ajuste.setAttribute("aria-label", "O que mudar, se for refazer");
+  ajuste.value = agentsState.ajustes[chave] || "";
+  ajuste.addEventListener("input", () => (agentsState.ajustes[chave] = ajuste.value));
+  const decidir = (acao) =>
+    withSendLock(`etapa.${chave}`, async () => {
+      $$("button", row).forEach((item) => (item.disabled = true));
+      try {
+        const data = await api(`/api/jobs/${encodeURIComponent(job.id)}/etapa`, { method: "POST", json: { indice: tarefa.indice, acao, pedido: acao === "refazer" ? ajuste.value.trim() : "" } });
+        delete agentsState.ajustes[chave];
+        anunciar(acao === "aprovar" ? "Etapa aprovada. A equipe continua." : "A etapa vai ser refeita.");
+        main.job = data.job;
+        paintJob(data.job);
+        cancelButton.focus({ preventScroll: true });
+      } catch (error) {
+        if (error.status !== 401) toast(error.message);
+        $$("button", row).forEach((item) => (item.disabled = false));
+      }
+    });
+  ajuste.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    if (ajuste.value.trim()) decidir("refazer");
+  });
+  row.append(ajuste, bTexto("refazer", "Refazer", () => decidir("refazer"), "b-linha tarefa-redo"), button("Aprovar etapa", () => decidir("aprovar"), "b-enviar tarefa-ok"));
+  const nota_ = recado("relogio", `${tarefa.agente} terminou e espera você.`, "Aprove para a equipe continuar, ou peça para refazer.");
+  const cartoes = $$(".card", vista.folhas).filter((card) => (card.dataset.etapa || "").startsWith(`${tarefa.agente} · ${tarefa.titulo}`));
+  const papel = cartoes.length ? $(".papel", cartoes.at(-1)) : null;
+  if (papel) papel.prepend(nota_, row);
+  else vista.plano.after(nota_, row);
+  vista.aprovar = [nota_, row];
+}
+
+/* Equipe já terminada: dá para refazer só uma etapa. */
+function planoFeito(run) {
+  const box = el("section", "plano plano-feito");
+  const plano = run.plano || [];
+  const prontas = plano.filter((t) => t.estado === "pronto").length;
+  const list = el("ol", "trilhas em-lista");
+  for (const tarefa of plano) {
+    const item = etapaNode(tarefa);
+    const det = el("details", "dobra tarefa-refazer");
+    const sum = el("summary", "", tarefa.estado === "desatualizada" ? "Refazer (uma etapa anterior mudou)" : "Refazer só esta etapa");
+    sum.append(svg("abre"));
+    const linha = el("form");
+    const ajuste = el("input", "campo tarefa-ajuste");
+    ajuste.placeholder = "O que mudar (opcional). Ex.: mais curto";
+    ajuste.setAttribute("aria-label", `O que mudar em ${tarefa.titulo}`);
+    const redo = el("button", "b-linha tarefa-redo", "Refazer");
+    redo.type = "submit";
+    linha.append(ajuste, redo);
+    linha.addEventListener("submit", (event) => {
+      event.preventDefault();
+      refazerEtapa(run, tarefa.indice, ajuste.value.trim(), redo);
+    });
+    det.append(sum, linha);
+    item.append(etapaInfo(tarefa), det);
+    list.append(item);
+  }
+  box.append(planoTopo(`${prontas} de ${plano.length} ${prontas === 1 ? "pronta" : "prontas"}`), list, el("p", "plano-nota", "Refazer uma etapa não mexe nas outras. As que dependem dela ficam marcadas como desatualizadas."));
+  return box;
+}
+
+function refazerEtapa(run, indice, ajuste, trigger) {
+  if (main.busy) return toast("Já tem um pedido rodando. Espere terminar ou cancele.");
+  return withSendLock("main", async () => {
+    trigger.disabled = true;
+    try {
+      const data = await startJob({ kind: "refazer_etapa", run_id: run.id, indice, ajuste }, "main");
+      anunciar("Trabalho iniciado.");
+      followMainJob(data.job);
+      loadHistory();
+    } catch (error) {
+      trigger.disabled = false;
+      if (error.status !== 401) toast(error.message);
+    }
+  });
+}
+
+/* ---------- seções ---------- */
+
+/* Cada seção: nome -> função que desenha em #results. recursos.js acrescenta as dele. */
+const casas = {};
+let casaAberta = null;
+let voltarPara = { tela: "inicio", raiz: null };
+
+const botaoDaCasa = (nome) => $(`#estante [data-house="${nome}"], #estante [data-rec="${nome}"]`);
+
+function markHouse(nome) {
+  casaAberta = nome;
+  $$("#estante .is-on:not(li)").forEach((item) => {
+    item.classList.remove("is-on");
+    item.removeAttribute("aria-current");
+  });
+  $("#bar-voltar").hidden = !nome;
+  const botao = nome && botaoDaCasa(nome);
+  if (!botao) return;
+  botao.classList.add("is-on");
+  botao.setAttribute("aria-current", "page");
+  if (botao.closest(".menu-mais")) $("#mais-btn").classList.add("is-on");
+}
+
+async function abrirCasa(nome, opcoes = {}) {
+  if (!(await podeSair())) return;
   const token = beginNav();
-  markHouse(kind);
-  main.showing = false;
+  if (tela !== "casa") voltarPara = { tela, raiz: tela === "conversa" ? thread.raiz : null };
+  MesaUI.fecharMenu();
+  MesaUI.gaveta(false, false);
   stopChatLive();
   stopThreadJob();
-  results.classList.remove("is-chat");
-  results.innerHTML = "<p class='empty'>Carregando…</p>";
+  mudarTela("casa");
+  markHouse(nome);
+  pintarPedido();
+  results.replaceChildren(el("p", "casa suave", "Carregando…"));
+  palco.scrollTop = 0;
   try {
-    if (kind === "chats") return await renderChatHome("claude", null, token);
-    if (kind === "fila") return await renderFila(token);
-    if (kind === "github") return await renderGithub(token);
-    if (kind === "plugins") return await renderPlugins(token);
-    return renderPc();
+    await casas[nome](token, opcoes);
   } catch (error) {
     if (!stillNav(token)) return; // a pessoa já está em outra seção
-    results.classList.remove("is-chat");
-    results.innerHTML = "";
-    results.append(el("p", "err", error.message));
+    results.replaceChildren(recado("alerta", "Não consegui abrir esta seção.", error.message, "err"));
   }
+  if (stillNav(token) && [document.body, null].includes(document.activeElement)) $("#bar-voltar").focus({ preventScroll: true });
 }
 
-// Segundo clique no mesmo botão fecha a seção e volta para o que estava antes.
-function closeHouse() {
+/* Fecha a seção e volta para o que estava antes. */
+async function closeHouse() {
+  if (!(await podeSair())) return;
   beginNav();
-  markHouse(null);
-  stopChatLive();
-  results.classList.remove("is-chat");
-  results.innerHTML = "";
-  if (main.job && main.job.status === "running") return followMainJob(main.job);
-  if (activeRunId != null) return openFio(activeRunId);
-  results.append(emptyState());
+  const { tela: antes, raiz } = voltarPara;
+  if (antes === "trabalho" && main.busy) return followMainJob(main.job);
+  if (raiz != null) return openFio(raiz);
+  pintarInicio();
 }
 
 $("#bar-voltar").addEventListener("click", closeHouse);
+$("#estante").addEventListener("click", (event) => {
+  const botao = event.target.closest("[data-house], [data-rec]");
+  if (!botao) return;
+  const nome = botao.dataset.house || botao.dataset.rec;
+  if (!casas[nome]) return;
+  if (casaAberta === nome) closeHouse(); // segundo clique fecha
+  else abrirCasa(nome);
+});
 
-/* Esc: fecha, nesta ordem, diálogo (nativo), bloco aberto, painel Agentes, seção. */
+/* Esc: menu e gaveta (mesa-ui.js), janela (nativa), bloco aberto, seção. */
 document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape" || event.defaultPrevented) return;
-  if (document.querySelector("dialog[open]")) return;
+  if (event.key !== "Escape" || event.defaultPrevented || $("dialog[open]")) return;
   const target = event.target;
-  const typing = target && (target.tagName === "TEXTAREA" || (target.tagName === "INPUT" && !["checkbox", "radio", "file", "button"].includes(target.type)));
-  if (typing && target.type === "search") return; // o próprio campo trata o Esc
+  const typing = target.matches && target.matches("textarea, input:not([type=checkbox], [type=radio], [type=file])");
+  if (typing && target.type === "search" && target.value) return; // o próprio campo trata o Esc
   if (typing && target.value) {
     target.blur(); // não perde o que está sendo escrito
     return;
   }
-  const aberto = target && target.closest ? target.closest("details[open]") : null;
+  const aberto = target.closest ? target.closest("details[open]") : null;
   if (aberto) {
     aberto.open = false;
-    const summary = $("summary", aberto);
-    if (summary) summary.focus();
+    $("summary", aberto)?.focus();
     return;
   }
-  if ($(".res-body").classList.contains("show-agents")) {
-    setAgentsOpen(false);
-    $("#agents-toggle").focus();
-    return;
-  }
-  if ($(".bar-actions button.is-on")) closeHouse();
+  if (tela === "casa") closeHouse();
 });
 
-function emptyState() {
-  const box = el("div", "vazio");
-  box.append(el("h3", "", "Nenhuma resposta ainda"), el("p", "", "Escreva a tarefa na coluna ao lado e envie, ou comece por um exemplo:"));
-  const list = el("div", "vazio-ex");
-  for (const [name, text] of [
-    ["Gancho para reel", "Escreva 5 ganchos curtos para um reel sobre: "],
-    ["Revisar roteiro", "Revise este roteiro e diga o que cortar:\n\n"],
-    ["Imagem de capa", "Crie uma imagem de capa para: "],
-  ]) {
-    list.append(
-      button(name, () => {
-        promptBox.value = text;
-        promptBox.dispatchEvent(new Event("input"));
-        promptBox.focus();
-        promptBox.setSelectionRange(text.length, text.length);
-      }),
-    );
+/* Título, explicação e botões da seção. Devolve a caixa, já na tela. */
+function casaNode(titulo, texto, botoes = []) {
+  const casa = el("div", "casa");
+  const topo = el("div", "casa-topo");
+  const nome = el("div");
+  nome.append(el("h2", "", titulo), el("p", "", texto));
+  topo.append(nome);
+  if (botoes.length) {
+    const linha = el("div", "linha-botoes");
+    linha.append(...botoes);
+    topo.append(linha);
   }
-  box.append(list);
-  return box;
+  casa.append(topo);
+  results.replaceChildren(casa);
+  return casa;
 }
 
-$$(".bar-actions button").forEach((item) => {
-  item.addEventListener("click", () => {
-    if (item.classList.contains("is-on")) closeHouse();
-    else showHouse(item.dataset.house);
-  });
-});
+/* Uma linha das listas: figura, nome, detalhes e botões. */
+function linhaCasa(antes, nome, detalhes, acoes = []) {
+  const row = el("li", `repo${antes ? "" : " larga"}`);
+  const info = el("div", "repo-info");
+  info.append(typeof nome === "string" ? el("strong", "", nome) : nome);
+  for (const texto of [].concat(detalhes)) if (texto) info.append(typeof texto === "string" ? el("small", "", texto) : texto);
+  if (antes) row.append(antes);
+  row.append(info);
+  const caixa = el("div", "row-actions");
+  caixa.append(...acoes);
+  row.append(caixa);
+  return row;
+}
 
-function scrollResultsToEnd() {
-  const go = () => {
-    results.scrollTop = results.scrollHeight;
-  };
-  go();
-  requestAnimationFrame(go);
-  setTimeout(go, 250);
+function campoCasa(rotulo, controle) {
+  const wrap = el("label", "field");
+  controle.classList.add("campo");
+  wrap.append(el("span", "", rotulo), controle);
+  return wrap;
+}
+
+function pollOnce() {
+  if (document.hidden || sessaoAviso) return; // aba escondida: não gasta chamada
+  loadStatus();
+  refreshFilaCount();
 }
 
 /* ---------- chats ---------- */
@@ -2636,7 +3459,6 @@ const live = {
   failures: 0,
   dirty: false,
 };
-
 function stopChatLive() {
   clearTimeout(live.timer);
   clearTimeout(live.listTimer);
@@ -2658,7 +3480,7 @@ function setLiveBadge(state) {
   if (!badge) return;
   badge.classList.toggle("is-off", state !== "on");
   badge.title = state === "on" ? "Ao vivo: mensagens novas aparecem sozinhas" : "Sem conexão com a conversa agora";
-  $("span", badge).textContent = state === "on" ? "ao vivo" : "sem sinal";
+  $("span", badge).textContent = state === "on" ? "ao vivo" : "sem conexão";
 }
 
 function scheduleLive(ms) {
@@ -2714,13 +3536,6 @@ async function refreshThreadList() {
   }
   scheduleList();
 }
-
-function pollOnce() {
-  if (document.hidden) return; // aba escondida: não gasta chamada
-  loadStatus();
-  refreshFilaCount();
-}
-
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") {
     pollOnce();
@@ -2768,10 +3583,7 @@ function paintThreads(side, fonte, chats) {
     if (focused && chat.id === focused) row.focus({ preventScroll: true });
   }
 }
-
-async function renderChatHome(fonte, selectedId, token) {
-  if (token == null) token = beginNav();
-  stopChatLive();
+casas.chats = async (token, { fonte = readPart("mesa.chat.fonte").fonte || "claude", focar = false } = {}) => {
   let data = null;
   let failure = null;
   try {
@@ -2779,56 +3591,59 @@ async function renderChatHome(fonte, selectedId, token) {
   } catch (error) {
     failure = error;
   }
-  if (!stillNav(token)) return; // trocou de seção (ou de fonte) enquanto carregava
-  results.classList.add("is-chat");
-  results.innerHTML = "";
-  const shell = el("div", "app-chat");
-  const side = el("aside", "app-side");
+  if (!stillNav(token)) return; // trocou de seção enquanto carregava
+  stopChatLive();
+  const casa = casaNode("Chats", "Conversas que já existem nos aplicativos do Claude, do Codex e do Cursor.");
+  const shell = el("div", "lista app-chat");
+  const side = el("div", "app-side");
   side.dataset.fonte = fonte;
-  side.innerHTML = "<header><strong>Conversas</strong></header>";
-  const switcher = el("div", "app-switch");
+  const switcher = el("div", "segmentos app-switch");
+  switcher.setAttribute("role", "group");
+  switcher.setAttribute("aria-label", "Aplicativo");
   for (const [key, name] of Object.entries(chatNames)) {
-    const item = button(name, () => renderChatHome(key));
-    item.classList.toggle("is-on", key === fonte);
+    const item = button(name, () => {
+      savePart("mesa.chat.fonte", { fonte: key });
+      casas.chats(beginNav(), { fonte: key, focar: true });
+    });
     item.setAttribute("aria-pressed", String(key === fonte));
-    switcher.appendChild(item);
+    switcher.append(item);
   }
+  const busca = el("div", "busca");
   const search = el("input", "app-search");
   search.type = "search";
-  search.placeholder = "Buscar conversa…";
+  search.placeholder = "Buscar conversa";
   search.setAttribute("aria-label", "Buscar conversa");
   search.addEventListener("input", () => {
     side._q = search.value;
     paintThreads(side, fonte, side._chats || []);
   });
-  side.append(switcher, search, el("div", "app-threads"));
+  busca.append(svg("busca"), search);
+  side.append(switcher, busca, el("div", "app-threads"));
   const pane = el("section", "app-main");
-  pane.innerHTML =
-    "<header><span class='chat-title'></span></header><div class='app-log'><p class='app-hint'>Escolha uma conversa.</p></div>";
-  const log = $(".app-log", pane);
+  const topo = el("header");
+  topo.append(el("h3", "chat-title"));
+  const log = el("div", "app-log");
+  log.tabIndex = 0;
+  log.setAttribute("role", "region");
+  log.setAttribute("aria-label", "Mensagens");
+  pane.append(topo, log);
   live.side = side;
   live.pane = pane;
-  if (failure) {
-    log.innerHTML = "";
-    log.append(el("p", "said said-err", failure.message));
-  } else {
+  if (failure) log.append(el("p", "said said-err", failure.message));
+  else {
     paintThreads(side, fonte, data.chats || []);
-    if (!(data.chats || []).length) log.innerHTML = "<p class='app-hint'>Nenhuma conversa recente.</p>";
+    log.append(el("p", "app-hint", (data.chats || []).length ? "Escolha uma conversa." : "Nenhuma conversa recente."));
   }
   shell.append(side, pane);
-  results.appendChild(shell);
+  casa.append(shell);
+  if (focar) $('[aria-pressed="true"]', switcher).focus();
   scheduleList();
-  if (selectedId) await openThread(fonte, selectedId);
-}
+};
 
 async function openThread(fonte, id) {
   if (!live.pane) return;
   clearTimeout(live.timer);
-  live.fonte = fonte;
-  live.id = id;
-  live.versao = null;
-  live.failures = 0;
-  live.dirty = false;
+  Object.assign(live, { fonte, id, versao: null, failures: 0, dirty: false });
   $$(".app-thread", live.side).forEach((row) => row.classList.toggle("is-on", row.dataset.id === id));
   await fillThread(fonte, id, live.pane);
   if (live.id === id) checkLive(); // grava a versão atual e começa a acompanhar
@@ -2837,10 +3652,7 @@ async function openThread(fonte, id) {
 function messageBlock(message, fallbackWho) {
   if (message.role === "user") return el("article", "bubble", message.text);
   const block = el("article", "said");
-  block.append(el("small", "", message.model || fallbackWho));
-  const body = el("div", "md md-dark");
-  body.innerHTML = renderMarkdown(message.text);
-  block.append(body);
+  block.append(el("b", "", message.model ? nomeModelo(message.model) : fallbackWho), mdNode(message.text));
   return block;
 }
 
@@ -2848,7 +3660,7 @@ async function fillThread(fonte, id, pane, { keepScroll = false } = {}) {
   const log = $(".app-log", pane);
   const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 48;
   const previousTop = log.scrollTop;
-  if (!keepScroll) log.innerHTML = "<p class='app-hint'>Abrindo…</p>";
+  if (!keepScroll) log.replaceChildren(el("p", "app-hint", "Abrindo…"));
   let data;
   try {
     data = await api(`/api/chat?fonte=${encodeURIComponent(fonte)}&id=${encodeURIComponent(id)}`);
@@ -2870,17 +3682,16 @@ async function fillThread(fonte, id, pane, { keepScroll = false } = {}) {
   const messages = data.messages || [];
   if (!messages.length) fragment.append(el("p", "app-hint", "Sem mensagens legíveis nesta conversa."));
   for (const message of messages) fragment.appendChild(messageBlock(message, chatNames[fonte]));
-  log.innerHTML = "";
-  log.append(fragment);
+  log.replaceChildren(fragment);
   log.scrollTop = !keepScroll || atBottom ? log.scrollHeight : previousTop;
   mountDock(pane, fonte, id);
 }
 
 /* Opções do dock: a IA dona da conversa manda na conversa real; as outras respondem só aqui. */
 function dockChoices(fonte) {
-  if (fonte === "claude") return [["claude", "Claude · nesta conversa"], ["codex", "Codex · só texto"]];
-  if (fonte === "codex") return [["codex", "Codex · nesta conversa"], ["claude", "Claude · só texto"]];
-  return [["claude", "Claude · só texto"], ["codex", "Codex · só texto"]];
+  if (fonte === "claude") return [["claude", "Claude, nesta conversa"], ["codex", "Codex, só na Mesa"]];
+  if (fonte === "codex") return [["codex", "Codex, nesta conversa"], ["claude", "Claude, só na Mesa"]];
+  return [["claude", "Claude, só na Mesa"], ["codex", "Codex, só na Mesa"]];
 }
 
 function dockModo(dock) {
@@ -2891,77 +3702,79 @@ function dockModo(dock) {
 
 function paintDockNote(dock, aviso) {
   const note = $(".dock-note", dock);
-  note.classList.remove("is-warn");
-  if (aviso) {
-    note.textContent = `⚠ ${aviso}`;
-    note.classList.add("is-warn");
-  } else if (dock.dataset.fonte === "cursor") {
-    note.textContent = "O Cursor não recebe mensagens de fora; a resposta fica na Mesa. Ctrl+Enter envia.";
-  } else if (dockModo(dock) === "real") {
-    note.textContent = `Vai para a conversa real: aparece no ${chatNames[dock.dataset.fonte]} também. Ctrl+Enter envia.`;
-  } else {
-    note.textContent = "Só texto: a resposta fica aqui na Mesa. Ctrl+Enter envia.";
-  }
+  note.classList.toggle("is-warn", Boolean(aviso));
+  const fonte = dock.dataset.fonte;
+  if (aviso) note.textContent = aviso;
+  else if (fonte === "cursor") note.textContent = "O Cursor não recebe mensagens de fora: a resposta fica só aqui.";
+  else if (dockModo(dock) === "real") note.textContent = `Vai para a conversa de verdade e aparece no ${chatNames[fonte]} também.`;
+  else note.textContent = "A IA recebe a conversa em texto e a resposta fica só aqui.";
+}
+
+function criarDock() {
+  const dock = el("form", "app-dock");
+  const text = el("textarea", "campo dock-text");
+  text.rows = 1;
+  text.setAttribute("aria-label", "Continuar esta conversa");
+  text.placeholder = "Continue esta conversa";
+  const ia = el("select", "campo dock-ia");
+  ia.setAttribute("aria-label", "Quem responde");
+  const model = el("select", "campo dock-model");
+  model.setAttribute("aria-label", "Modelo");
+  const effort = effortSelect("", "campo dock-effort");
+  const resumoBtn = button("Resumo até aqui", () => pedirResumo({ job: dock._job, watcher: dock._watcher }, resumoBtn), "b-quieto dock-resumo");
+  const cancel = button("Cancelar", async () => {
+    if (!dock._job) return;
+    cancel.disabled = true;
+    cancel.textContent = "Cancelando…";
+    try {
+      await cancelJob(dock._job.id);
+    } catch (error) {
+      cancel.disabled = false;
+      cancel.textContent = "Cancelar";
+      toast(`Não consegui cancelar: ${error.message}`);
+    }
+  }, "b-quieto dock-cancel");
+  const enviar = el("button", "b-enviar dock-send", "Enviar");
+  enviar.type = "submit";
+  enviar.title = "Enviar (Ctrl+Enter)";
+  const linha = el("div", "dock-linha");
+  linha.append(ia, model, effort, resumoBtn, cancel, enviar);
+  const ctx = contextoBox(
+    () => (dockModo(dock) === "texto" ? { fonte: dock.dataset.fonte, id: dock.dataset.id, prompt: text.value.trim() } : null),
+    "/api/contexto/chat",
+  );
+  ctx.classList.add("dock-ctx");
+  dock.append(text, linha, el("p", "dock-note"), ctx);
+  MesaUI.crescer(text);
+  text.addEventListener("input", () => {
+    if (text.dataset.draftKey) saveDraft(text.dataset.draftKey, text.value);
+    ctx.refresh();
+  });
+  text.addEventListener("keydown", (event) => {
+    if (!isCtrlEnter(event)) return;
+    event.preventDefault();
+    if (!event.repeat && !enviar.disabled) dock.requestSubmit();
+  });
+  ia.addEventListener("change", () => {
+    applyChatPick(dock);
+    paintDockNote(dock);
+    ctx.hidden = dockModo(dock) !== "texto";
+    ctx.refresh();
+  });
+  model.addEventListener("change", () => saveChatPick(dock));
+  effort.addEventListener("change", () => saveChatPick(dock));
+  dock.addEventListener("submit", (event) => {
+    event.preventDefault();
+    withSendLock(`chat.${dock.dataset.fonte}.${dock.dataset.id}`, () => continueChatNow(dock));
+  });
+  return dock;
 }
 
 function mountDock(pane, fonte, id) {
   let dock = $(".app-dock", pane);
   if (!dock) {
-    dock = el("form", "app-dock");
-    dock.innerHTML = `
-      <select class="dock-ia" aria-label="IA"></select>
-      <select class="dock-model" aria-label="Modelo"></select>
-      <textarea class="dock-text" rows="3" placeholder="Escreva aqui para continuar esta conversa (Ctrl+Enter envia)"></textarea>
-      <div class="dock-btns">
-        <button type="submit" class="dock-send">Enviar</button>
-        <button type="button" class="dock-cancel hidden">Cancelar</button>
-      </div>
-      <p class="dock-note"></p>
-    `;
-    const effort = effortSelect("", "dock-effort");
-    $(".dock-model", dock).after(effort);
-    const resumoBtn = resumoButton(() => dock._job, () => dock._watcher);
-    resumoBtn.classList.add("dock-resumo", "hidden");
-    $(".dock-cancel", dock).after(resumoBtn);
-    const ia = $(".dock-ia", dock);
-    const ctx = contextoBox(
-      () => (dockModo(dock) === "texto" ? { fonte: dock.dataset.fonte, id: dock.dataset.id, prompt: $(".dock-text", dock).value.trim() } : null),
-      "/api/contexto/chat",
-    );
-    ctx.classList.add("dock-ctx");
-    $(".dock-note", dock).after(ctx);
-    $(".dock-text", dock).addEventListener("input", () => ctx.refresh());
-    ia.addEventListener("change", () => {
-      applyChatPick(dock);
-      paintDockNote(dock);
-      ctx.classList.toggle("hidden", dockModo(dock) !== "texto");
-      ctx.refresh();
-    });
-    $(".dock-model", dock).addEventListener("change", () => saveChatPick(dock));
-    effort.addEventListener("change", () => saveChatPick(dock));
-    dock.addEventListener("submit", (event) => continueChat(event, dock));
-    $(".dock-text", dock).addEventListener("keydown", (event) => {
-      if (isCtrlEnter(event)) {
-        event.preventDefault();
-        const key = `chat.${dock.dataset.fonte}.${dock.dataset.id}`;
-        if (sendLocks.has(key) || $(".dock-send", dock).disabled) return;
-        dock.requestSubmit();
-      }
-    });
-    $(".dock-cancel", dock).addEventListener("click", async (event) => {
-      const target = event.currentTarget;
-      if (!dock._job) return;
-      target.disabled = true;
-      target.textContent = "Cancelando…";
-      try {
-        await cancelJob(dock._job.id);
-      } catch (error) {
-        target.disabled = false;
-        target.textContent = "Cancelar";
-        toast(`Não consegui cancelar: ${error.message}`);
-      }
-    });
-    pane.appendChild(dock);
+    dock = criarDock();
+    pane.append(dock);
   }
   if (dock.dataset.id === id && dock.dataset.fonte === fonte) return; // redesenho ao vivo: mantém escolhas e texto
   if (dock._watcher) {
@@ -2973,30 +3786,24 @@ function mountDock(pane, fonte, id) {
   dock.dataset.fonte = fonte;
   dock.dataset.id = id;
   const ia = $(".dock-ia", dock);
-  ia.innerHTML = "";
-  for (const [key, name] of dockChoices(fonte)) {
-    const option = el("option", "", name);
-    option.value = key;
-    ia.appendChild(option);
-  }
+  ia.replaceChildren(
+    ...dockChoices(fonte).map(([key, name]) => {
+      const option = el("option", "", name);
+      option.value = key;
+      return option;
+    }),
+  );
   ia.value = fonte === "cursor" ? "claude" : fonte;
   applyChatPick(dock);
   paintDockNote(dock);
-  const draftKey = `chat.${fonte}.${id}`;
+  setDockBusy(dock, false);
   const text = $(".dock-text", dock);
-  text.dataset.draftKey = draftKey;
-  if (!dock._draftBound) {
-    dock._draftBound = true;
-    text.addEventListener("input", () => {
-      if (text.dataset.draftKey) saveDraft(text.dataset.draftKey, text.value);
-    });
-  }
-  text.value = readDraft(draftKey);
-  const ctxBox = $(".dock-ctx", dock);
-  if (ctxBox) {
-    ctxBox.open = false;
-    ctxBox.classList.toggle("hidden", dockModo(dock) !== "texto");
-  }
+  text.dataset.draftKey = `chat.${fonte}.${id}`;
+  text.value = readDraft(text.dataset.draftKey);
+  text.dispatchEvent(new Event("input"));
+  const ctx = $(".dock-ctx", dock);
+  ctx.open = false;
+  ctx.hidden = dockModo(dock) !== "texto";
 }
 
 const CHAT_PICK_KEY = "mesa.chat.modelos";
@@ -3018,17 +3825,12 @@ function saveChatPick(dock) {
 function setDockBusy(dock, on) {
   $(".dock-send", dock).disabled = on;
   const resumoBtn = $(".dock-resumo", dock);
-  resumoBtn.classList.toggle("hidden", !on);
+  resumoBtn.hidden = !on;
   syncResumoButton(resumoBtn, dock._job);
   const cancel = $(".dock-cancel", dock);
-  cancel.classList.toggle("hidden", !on);
+  cancel.hidden = !on;
   cancel.disabled = false;
   cancel.textContent = "Cancelar";
-}
-
-function continueChat(event, dock) {
-  event.preventDefault();
-  return withSendLock(`chat.${dock.dataset.fonte}.${dock.dataset.id}`, () => continueChatNow(dock));
 }
 
 async function continueChatNow(dock) {
@@ -3075,6 +3877,7 @@ async function continueChatNow(dock) {
       `chat.${fonte}.${id}`,
     );
     input.value = "";
+    input.dispatchEvent(new Event("input"));
     input.focus({ preventScroll: true });
     clearDraft(`chat.${fonte}.${id}`);
     paintDockNote(dock, data.job.aviso);
@@ -3084,7 +3887,8 @@ async function continueChatNow(dock) {
       data.job,
       (job, error) => {
         dock._job = job;
-        shown = showOutputs(job, shown);
+        paintResumo(log, job);
+        log.append(hint);
         paintResumo(log, job, hint);
         syncResumoButton($(".dock-resumo", dock), job);
         hint.textContent = `${error ? "Sem resposta da Mesa, tentando…" : "Respondendo…"} ${clock(job.elapsed_ms)}`;
@@ -3129,19 +3933,10 @@ async function continueChatNow(dock) {
     setDockBusy(dock, false);
   }
 }
-
 /* ---------- fila do Cursor ---------- */
 
-const filaCount = $("#fila-count");
-
 function paintFilaCount(total) {
-  filaCount.textContent = total ? String(total) : "";
-  filaCount.classList.toggle("hidden", !total);
-  const btn = $("#fila-btn");
-  if (!btn) return;
-  const text = total ? `Fila do Cursor: ${total} pedido${total > 1 ? "s" : ""} esperando` : "Fila do Cursor: vazia";
-  btn.title = text;
-  btn.setAttribute("aria-label", text);
+  $("#fila-count").textContent = total ? `${total} esperando` : "";
 }
 
 async function refreshFilaCount() {
@@ -3153,645 +3948,249 @@ async function refreshFilaCount() {
   }
 }
 
-async function renderFila(token) {
-  if (token == null) token = beginNav();
-  const data = await api("/api/fila");
+casas.fila = async (token) => {
+  const items = (await api("/api/fila")).items || [];
   if (!stillNav(token)) return;
-  const items = data.items || [];
   paintFilaCount(items.length);
-  results.innerHTML = "";
-  results.append(el("h2", "", "Fila do Cursor"));
-  results.append(
-    el(
-      "p",
-      "empty",
-      "Pedidos que o Cursor ainda não leu. Clique em Usar para mandar a outra IA, ou limpe a fila.",
-    ),
-  );
-  if (!items.length) {
-    results.append(el("p", "empty fila-vazia", "Fila vazia. Nada esperando o Cursor."));
-    return;
-  }
-  const tools = el("div", "house-tools");
-  tools.append(
-    button("Limpar fila", async () => {
-      const sim = await confirmar({
-        titulo: "Limpar a fila?",
-        texto: `Os ${items.length} pedidos esperando o Cursor serão apagados. Isso não pode ser desfeito.`,
-        ok: "Limpar fila",
-        perigo: true,
-      });
-      if (!sim) return;
-      try {
-        await api("/api/fila/limpar", { method: "POST", json: {} });
-        await renderFila();
-      } catch (error) {
-        toast(error.message);
-      }
-    }, "danger"),
-  );
-  results.append(tools);
-  for (const item of [...items].reverse()) {
-    const row = el("div", "repo fila-item");
-    const info = el("span");
-    info.append(
-      el("strong", "", `#${item.n ?? "?"} · ${item.effort || "low"}${item.at ? ` · ${localWhen(item.at)}` : ""}`),
-      el("span", "fila-text", item.prompt || ""),
-    );
-    row.append(
-      info,
-      button("Usar", () => {
-        promptBox.value = item.prompt || "";
-        promptBox.dispatchEvent(new Event("input"));
-        promptBox.focus();
-      }),
-    );
-    results.append(row);
-  }
-}
-
-/* ---------- GitHub ---------- */
-
-async function renderGithub(token) {
-  if (token == null) token = beginNav();
-  const data = await api("/api/github");
-  if (!stillNav(token)) return;
-  results.innerHTML = "";
-  results.append(el("h2", "", "GitHub neste PC"));
-  const tools = el("div", "house-tools");
-  const input = el("input");
-  input.placeholder = "https://github.com/usuario/repositorio";
-  input.setAttribute("aria-label", "Endereço do repositório");
-  const state = el("p", "empty hidden");
-  const clone = button("Clonar", async () => {
-    const url = input.value.trim();
-    if (!url) {
-      input.focus();
-      return;
-    }
-    clone.disabled = true;
-    state.className = "empty";
-    state.textContent = "Clonando…";
-    try {
-      const reply = await api("/api/clonar", { method: "POST", json: { url } });
-      state.textContent = `Clonado em ${reply.path}`;
-      input.value = "";
-      const again = navSeq;
-      setTimeout(() => {
-        if (stillNav(again)) renderGithub().catch(() => {});
-      }, 1200);
-    } catch (error) {
-      state.className = "err";
-      state.textContent = error.message;
-    } finally {
-      clone.disabled = false;
-    }
-  });
-  input.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") {
-      event.preventDefault();
-      clone.click();
-    }
-  });
-  tools.append(input, clone);
-  results.append(tools, state);
-  if (data.gh) {
-    results.append(el("p", "empty gh-state ok", "gh instalado neste PC."));
-  } else {
-    const aviso = el("details", "gh-aviso");
-    aviso.append(el("summary", "", "O comando gh não está instalado (ver detalhe)"), el("p", "empty", data.nota || "O comando gh não está instalado."));
-    results.append(aviso);
-  }
-  const repos = data.repos || [];
-  if (!repos.length) results.append(el("p", "empty", "Nenhum repositório Git encontrado."));
-  for (const repo of repos) {
-    const row = el("div", "repo");
-    const info = el("span", "repo-info");
-    const name = el("strong", "", repo.name);
-    name.append(el("span", "tag is-local", "no PC"));
-    if (!repo.remote) name.append(el("span", "tag", "sem endereço"));
-    info.append(name, el("small", "", repo.path));
-    if (repo.remote) info.append(el("small", "", repo.remote));
-    const actions = el("span", "row-actions");
-    actions.append(button("Abrir", () => postJson("/api/abrir", { path: repo.path })));
-    if (repo.remote) actions.append(button("Copiar endereço", (event) => copyText(repo.remote, event.currentTarget)));
-    row.append(info, actions);
-    results.appendChild(row);
-  }
-}
-
-/* ---------- plugins ---------- */
-
-async function renderPlugins(token) {
-  if (token == null) token = beginNav();
-  const data = await api("/api/plugins");
-  if (!stillNav(token)) return;
-  results.innerHTML = "";
-  results.append(el("h2", "", "Plugins e conectores"));
-  const installed = data.installed || [];
-  if (!installed.length) results.append(el("p", "empty", "Nenhum plugin encontrado."));
-  else {
-    const tools = el("div", "house-tools");
-    const search = el("input");
-    search.type = "search";
-    search.placeholder = "Buscar plugin ou skill…";
-    search.setAttribute("aria-label", "Buscar plugin ou skill");
-    const count = el("small", "fio-note");
-    tools.append(search, count);
-    const listBox = el("div", "plugin-list");
-    const paint = () => {
-      const query = search.value.trim().toLowerCase();
-      const found = installed.filter((plugin) => `${plugin.name} ${plugin.origem} ${plugin.kind}`.toLowerCase().includes(query));
-      count.textContent = query ? `${found.length} de ${installed.length}` : `${installed.length} no total`;
-      listBox.innerHTML = "";
-      if (!found.length) listBox.append(el("p", "empty", "Nada com esse nome."));
-      const groups = new Map();
-      for (const plugin of found) {
-        if (!groups.has(plugin.origem)) groups.set(plugin.origem, []);
-        groups.get(plugin.origem).push(plugin);
-      }
-      for (const [origem, items] of groups) {
-        listBox.append(el("h2", "group-h", `${origem} · ${items.length}`));
-        for (const plugin of items) {
-          const row = el("div", "repo");
-          const info = el("span", "repo-info");
-          info.append(el("strong", "", plugin.name), el("small", "", plugin.kind));
-          const actions = el("span", "row-actions");
-          const folder = button("📁", () => postJson("/api/abrir", { path: plugin.path }), "icon-btn");
-          folder.title = "Abrir a pasta";
-          folder.setAttribute("aria-label", `Abrir a pasta de ${plugin.name}`);
-          actions.append(
-            button("Usar", () => {
-              promptBox.value = `Use o ${plugin.kind} ${plugin.name} do ${plugin.origem} para: `;
-              promptBox.dispatchEvent(new Event("input"));
-              promptBox.focus();
-            }),
-            folder,
-          );
-          row.append(info, actions);
-          listBox.appendChild(row);
-        }
-      }
-    };
-    search.addEventListener("input", paint);
-    results.append(tools, listBox);
-    paint();
-  }
-  if ((data.connectors || []).length) {
-    results.append(el("h2", "", "Conectores"));
-    for (const item of data.connectors) results.append(el("p", "empty", `${item.origem} · ${item.name}`));
-  }
-}
-
-/* ---------- PC ---------- */
-
-function renderPc() {
-  beginNav();
-  results.innerHTML = "";
-  results.append(el("h2", "", "Este PC"), el("p", "empty", "Ações só neste computador, pela Mesa local."));
-  const tools = el("div", "house-tools");
-  tools.append(
-    button("Área de trabalho", () => postJson("/api/abrir", { path: "~/Desktop" })),
-    button("Pasta de trabalho", () => postJson("/api/abrir", { path: "mesa:pasta" })),
-  );
-  results.append(tools);
-  const command = el("div", "house-tools");
-  const input = el("input");
-  input.placeholder = "Comando do PowerShell, por exemplo: Get-ChildItem Desktop";
-  input.setAttribute("aria-label", "Comando do PowerShell");
-  const output = el("div", "pc-out");
-  const run = button("Executar", async () => {
-    const text = input.value.trim();
-    if (!text) {
-      input.focus();
-      return;
-    }
+  const limpar = bTexto("lixo", "Limpar a fila", async () => {
     const sim = await confirmar({
-      titulo: "Executar no PowerShell deste PC?",
-      codigo: text,
-      ok: "Executar",
+      titulo: "Limpar a fila do Cursor?",
+      texto: `${items.length === 1 ? "O pedido que espera o Cursor será apagado" : `Os ${items.length} pedidos que esperam o Cursor serão apagados`}. Não dá para desfazer.`,
+      ok: "Limpar a fila",
       perigo: true,
     });
     if (!sim) return;
+    try {
+      await api("/api/fila/limpar", { method: "POST", json: {} });
+      await abrirCasa("fila");
+    } catch (error) {
+      toast(error.message);
+    }
+  }, "b-quieto b-perigo");
+  const casa = casaNode("Fila do Cursor", "Pedidos que o Cursor ainda não leu. Você pode mandar um deles para outra IA.", items.length ? [limpar] : []);
+  const lista = el("ul", "lista");
+  if (!items.length) lista.append(el("li", "vazia-linha", "Nenhum pedido esperando o Cursor."));
+  for (const item of [...items].reverse()) {
+    const texto = el("strong", "texto", item.prompt || "(sem texto)");
+    lista.append(linhaCasa(fig("cursor"), texto, [[item.at ? localWhen(item.at) : "", item.effort ? `esforço ${MesaUI.nomeEsforco(item.effort)}` : ""].filter(Boolean).join(", ")], [button("Usar em outra IA", () => usarEmPedidoNovo(item.prompt || ""), "b-linha")]));
+  }
+  casa.append(lista);
+};
+
+/* ---------- GitHub ---------- */
+
+const abrirPasta = (nome, path) => bIcone("pasta", `Abrir a pasta de ${nome}`, () => postJson("/api/abrir", { path }));
+
+casas.github = async (token) => {
+  const data = await api("/api/github");
+  if (!stillNav(token)) return;
+  const casa = casaNode("GitHub", "Repositórios que já estão neste computador. Clone outro para as IAs trabalharem nele.");
+  const linha = el("form", "casa-busca");
+  const input = el("input", "campo");
+  input.placeholder = "https://github.com/usuario/repositorio";
+  input.setAttribute("aria-label", "Endereço do repositório para clonar");
+  const clone = el("button", "b-cheio", "Clonar");
+  clone.type = "submit";
+  linha.append(input, clone);
+  const state = el("p", "nota-casa");
+  state.hidden = true;
+  linha.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const url = input.value.trim();
+    if (!url) return input.focus();
+    clone.disabled = true;
+    state.hidden = false;
+    state.className = "nota-casa";
+    state.textContent = "Clonando…";
+    try {
+      const reply = await api("/api/clonar", { method: "POST", json: { url } });
+      input.value = "";
+      if (stillNav(token)) await abrirCasa("github");
+      toast(`Clonado em ${reply.path}`, { bad: false, ms: 8000 });
+    } catch (error) {
+      state.className = "nota-casa err";
+      state.textContent = error.message;
+    }
+    clone.disabled = false;
+    return undefined;
+  });
+  casa.append(linha, state);
+  const lista = el("ul", "lista");
+  const repos = data.repos || [];
+  if (!repos.length) lista.append(el("li", "vazia-linha", "Nenhum repositório encontrado neste computador."));
+  for (const repo of repos) {
+    const acoes = [button("Abrir a pasta", () => postJson("/api/abrir", { path: repo.path }), "b-linha")];
+    if (repo.remote) acoes.push(bIcone("copiar", `Copiar o endereço de ${repo.name}`, () => {
+      copyText(repo.remote);
+      toast("Endereço copiado.", { bad: false });
+    }));
+    lista.append(linhaCasa(svg("github"), repo.name, [repo.path, repo.remote || "Sem endereço no GitHub"], acoes));
+  }
+  casa.append(lista);
+  casa.append(el("p", "nota-casa gh-state", data.gh ? "A ferramenta do GitHub (gh) está instalada." : data.nota || "A ferramenta do GitHub (gh) não está instalada. Clonar repositório público funciona sem ela."));
+};
+
+/* ---------- plugins ---------- */
+
+casas.plugins = async (token) => {
+  const data = await api("/api/plugins");
+  if (!stillNav(token)) return;
+  const installed = data.installed || [];
+  const casa = casaNode("Plugins e conectores", "O que o Claude e o Codex já têm instalado neste computador.");
+  const busca = el("div", "casa-busca");
+  const search = el("input", "campo");
+  search.type = "search";
+  search.placeholder = "Buscar plugin ou habilidade";
+  search.setAttribute("aria-label", "Buscar plugin ou habilidade");
+  const count = el("small");
+  busca.append(search, count);
+  const box = el("div", "plugin-list");
+  const paint = () => {
+    const query = search.value.trim().toLowerCase();
+    const found = installed.filter((plugin) => `${plugin.name} ${plugin.origem} ${plugin.kind}`.toLowerCase().includes(query));
+    count.textContent = query ? `${found.length} de ${installed.length}` : `${installed.length} no total`;
+    box.replaceChildren();
+    if (!found.length) box.append(el("p", "nota-casa", installed.length ? "Nada com esse nome." : "Nenhum plugin encontrado."));
+    for (const origem of new Set(found.map((plugin) => plugin.origem))) {
+      const items = found.filter((plugin) => plugin.origem === origem);
+      const lista = el("ul", "lista");
+      const ia = String(origem).toLowerCase();
+      for (const plugin of items) {
+        lista.append(linhaCasa(fig(ia.includes("claude") ? "claude" : ia.includes("codex") ? "codex" : "cursor"), plugin.name, plugin.kind, [
+          button("Usar", () => usarEmPedidoNovo(`Use o ${plugin.kind} ${plugin.name} do ${plugin.origem} para: `), "b-linha"),
+          abrirPasta(plugin.name, plugin.path),
+        ]));
+      }
+      box.append(el("h3", "grupo", `${origem} (${items.length})`), lista);
+    }
+  };
+  search.addEventListener("input", paint);
+  casa.append(busca, box);
+  paint();
+  const conectores = data.connectors || [];
+  if (conectores.length) {
+    const lista = el("ul", "lista");
+    for (const item of conectores) lista.append(linhaCasa(svg("plugins"), item.name, item.origem));
+    casa.append(el("h3", "grupo", "Conectores"), lista);
+  }
+};
+
+/* ---------- este computador ---------- */
+
+/* A Área de Trabalho pode estar no OneDrive e ter o nome em português. */
+async function abrirAreaDeTrabalho() {
+  let falha = null;
+  for (const path of ["~/Desktop", "~/OneDrive/Desktop", "~/OneDrive/Área de Trabalho", "~/Área de Trabalho"]) {
+    try {
+      return await api("/api/abrir", { method: "POST", json: { path } });
+    } catch (error) {
+      if (error.status === 401) return null;
+      falha = falha || error;
+    }
+  }
+  toast(`Não encontrei a Área de Trabalho. ${falha ? falha.message : ""}`.trim());
+  return null;
+}
+
+casas.pc = () => {
+  const casa = casaNode("Este computador", "Atalhos para pastas e comandos. Só funcionam aqui, no seu computador.");
+  const pastas = el("div", "linha-botoes");
+  pastas.append(bTexto("pasta", "Área de Trabalho", abrirAreaDeTrabalho, "b-linha"), bTexto("pasta", "Pasta de trabalho da Mesa", () => postJson("/api/abrir", { path: "mesa:pasta" }), "b-linha"));
+  const linha = el("form", "casa-busca");
+  const input = el("input", "campo");
+  input.placeholder = "Ex.: Get-ChildItem Desktop";
+  input.setAttribute("aria-label", "Comando do PowerShell");
+  const run = el("button", "b-cheio", "Executar");
+  run.type = "submit";
+  linha.append(input, run);
+  const output = el("div", "pc-out");
+  linha.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const text = input.value.trim();
+    if (!text) return input.focus();
+    if (!(await confirmar({ titulo: "Rodar este comando no seu computador?", codigo: text, ok: "Executar", perigo: true }))) return undefined;
     run.disabled = true;
-    const block = el("article", "card pc-run");
+    const block = el("article", "pc-run");
     const head = el("header");
-    head.append(el("span", "who cursor", "PowerShell"), el("span", "card-meta", "Executando…"));
-    const pre = el("pre", "md-code");
-    pre.append(el("code", "", `> ${text}`));
+    head.append(el("span", "", "PowerShell"), el("span", "", "Executando…"));
+    const pre = el("pre", "", `> ${text}`);
+    pre.tabIndex = 0;
     block.append(head, pre);
     output.prepend(block);
     try {
       const reply = await api("/api/comando", { method: "POST", json: { command: text } });
-      head.lastChild.textContent = `Código de saída: ${reply.code ?? "?"}`;
+      head.lastChild.textContent = reply.ok ? "Pronto" : `Terminou com erro (código ${reply.code ?? "?"})`;
       block.classList.add(reply.ok ? "is-ok" : "is-bad");
-      $("code", pre).textContent = `> ${text}\n\n${reply.output || "(sem saída)"}`;
+      pre.textContent = `> ${text}\n\n${reply.output || "(o comando não mostrou nada)"}`;
     } catch (error) {
-      head.lastChild.textContent = "Falhou";
+      head.lastChild.textContent = "Não rodou";
       block.classList.add("is-bad");
-      $("code", pre).textContent = `> ${text}\n\n${error.message}`;
-    } finally {
-      run.disabled = false;
+      pre.textContent = `> ${text}\n\n${error.message}`;
     }
+    anunciar(head.lastChild.textContent);
+    run.disabled = false;
+    return undefined;
   });
-  input.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") {
-      event.preventDefault();
-      run.click();
-    }
-  });
-  command.append(input, run);
-  results.append(command, output);
-  input.focus();
-}
+  casa.append(pastas, el("h3", "grupo", "Rodar um comando do PowerShell"), linha, output);
+};
 
 async function postJson(url, body) {
   try {
     return await api(url, { method: "POST", json: body });
   } catch (error) {
-    toast(error.message);
+    if (error.status !== 401) toast(error.message);
     return null;
   }
 }
 
-/* ---------- agentes e orquestração (painel da direita) ---------- */
+/* ---------- equipe (agentes) ---------- */
 
-const agentsPanel = $("#agents");
-const AGENTS_PICK_KEY = "mesa.agentes.escolhidos";
-const agentsState = {
-  list: [],
-  error: "",
-  editing: null, // id do agente em edição, "novo" ou null
-  chosen: null, // Set de ids marcados para orquestrar
-  trocas: {}, // {id: {model, effort}} só para esta vez
-  objetivo: "",
-  juntar: true,
-  contexto: true,
-  aprovar: false,
-  ajustes: {}, // texto do ajuste por etapa enquanto espera aprovação (sobrevive ao redesenho)
-};
-
-const ESTADO_PLANO = {
-  fila: "na fila",
-  trabalhando: "trabalhando",
-  pronto: "pronto",
-  erro: "erro",
-  cancelado: "cancelado",
-  pulado: "pulado",
-  aguardando: "esperando você",
-  desatualizada: "desatualizada",
-};
-
-async function loadAgents() {
-  try {
-    agentsState.list = (await api("/api/agents")).agents || [];
-    agentsState.error = "";
-  } catch (error) {
-    agentsState.error = error.message;
-  }
-  const saved = readPart(AGENTS_PICK_KEY).ids;
-  const ids = agentsState.list.map((agent) => agent.id);
-  if (!agentsState.chosen) {
-    agentsState.chosen = new Set(Array.isArray(saved) ? saved.filter((id) => ids.includes(id)) : ids);
-    if (!agentsState.chosen.size) agentsState.chosen = new Set(ids);
-  } else {
-    agentsState.chosen = new Set([...agentsState.chosen].filter((id) => ids.includes(id)));
-  }
-  renderAgents();
-}
-
-function saveChosen() {
-  savePart(AGENTS_PICK_KEY, { ids: [...(agentsState.chosen || [])] });
-}
-
-function agentMeta(agent) {
-  const troca = agentsState.trocas[agent.id] || {};
-  return [label(agent.provider), troca.model || agent.model || "padrão", troca.effort || agent.effort || "padrão"].join(" · ");
-}
-
-function renderAgents() {
-  if (!agentsPanel) return;
-  const objetivoAtual = $(".orq-text", agentsPanel);
-  if (objetivoAtual) agentsState.objetivo = objetivoAtual.value;
-  agentsPanel.innerHTML = "";
-  const head = el("header", "agents-head");
-  head.append(el("h2", "", "Agentes"));
-  head.append(
-    button("+ Novo agente", () => {
-      agentsState.editing = "novo";
-      renderAgents();
-    }, "agents-new"),
-  );
-  agentsPanel.append(head);
-  if (agentsState.error) agentsPanel.append(el("p", "err", agentsState.error));
-  agentsPanel.append(orquestrarBox());
-  if (agentsState.editing === "novo") agentsPanel.append(agentForm(null));
-  const list = el("div", "agents-list");
-  if (!agentsState.list.length) list.append(el("p", "empty", "Nenhum agente. Crie um em + Novo agente."));
+casas.agentes = async (token, { novo = false, editar = null } = {}) => {
+  await loadAgents();
+  if (!stillNav(token)) return;
+  const casa = casaNode("Equipe", "Cada agente tem um papel e uma IA. Para pôr todos para trabalhar, escolha Equipe no pedido.", [
+    button("Pedir para a equipe", async () => {
+      if (!(await novoPedido({ foco: false }))) return;
+      escolherQuem(QUEM.find((q) => q.mode === "equipe"));
+      promptBox.focus();
+    }, "b-linha"),
+    bTexto("mais", "Novo agente", () => abrirCasa("agentes", { novo: true }), "b-cheio agents-new"),
+  ]);
+  if (agentsState.error) casa.append(recado("alerta", "Não consegui ler os agentes.", agentsState.error, "err"));
+  if (novo || editar) casa.append(agentForm(editar));
+  const lista = el("ul", "lista agents-list");
+  if (!agentsState.list.length) lista.append(el("li", "vazia-linha", "Nenhum agente ainda. Crie o primeiro em Novo agente."));
   for (const agent of agentsState.list) {
-    list.append(agentsState.editing === agent.id ? agentForm(agent) : agentCard(agent));
-  }
-  agentsPanel.append(list);
-  syncAgentsContext();
-  if (main.job && main.job.kind === "orquestrar") paintPlano(main.job);
-}
-
-const agentsAtt = attachBox({ lockKey: "orq-att" });
-
-function orquestrarBox() {
-  const box = el("form", "orq");
-  box.autocomplete = "off";
-  box.append(el("strong", "orq-title", "Orquestrar"));
-  const text = el("textarea", "orq-text");
-  text.rows = 4;
-  text.placeholder = "Objetivo da equipe. Ex.: roteiro de 30 s sobre o sertão e 4 imagens dos personagens. Ctrl+Enter orquestra.";
-  text.value = agentsState.objetivo || readDraft("orq");
-  agentsState.objetivo = text.value;
-  text.addEventListener("input", () => {
-    agentsState.objetivo = text.value;
-    saveDraft("orq", text.value);
-  });
-  text.addEventListener("keydown", (event) => {
-    if (isCtrlEnter(event)) {
-      event.preventDefault();
-      if (sendLocks.has("orq")) return;
-      box.requestSubmit();
-    }
-  });
-  box.append(text, agentsAtt.root, el("small", "fio-note", "Ctrl+Enter orquestra."));
-
-  const chips = el("div", "orq-chips");
-  for (const agent of agentsState.list) {
-    const chip = button(`${agent.emoji ? `${agent.emoji} ` : ""}${agent.nome}`, () => {
-      if (agentsState.chosen.has(agent.id)) agentsState.chosen.delete(agent.id);
-      else agentsState.chosen.add(agent.id);
-      chip.classList.toggle("is-on", agentsState.chosen.has(agent.id));
-      chip.setAttribute("aria-pressed", String(agentsState.chosen.has(agent.id)));
-      saveChosen();
-      paintTrocas(trocas);
-    }, `chip ${agent.provider}`);
-    chip.classList.toggle("is-on", agentsState.chosen.has(agent.id));
-    chip.setAttribute("aria-pressed", String(agentsState.chosen.has(agent.id)));
-    if (agent.papel) chip.title = String(agent.papel).slice(0, 240);
-    chips.append(chip);
-  }
-  box.append(chips);
-
-  const opts = el("div", "orq-opts");
-  const juntar = el("label", "orq-check");
-  const juntarBox = el("input");
-  juntarBox.type = "checkbox";
-  juntarBox.checked = agentsState.juntar;
-  juntarBox.addEventListener("change", () => {
-    agentsState.juntar = juntarBox.checked;
-  });
-  juntar.append(juntarBox, el("span", "", "Juntar no fim"));
-  const ctx = el("label", "orq-check orq-ctx hidden");
-  const ctxBox = el("input");
-  ctxBox.type = "checkbox";
-  ctxBox.checked = agentsState.contexto;
-  ctxBox.addEventListener("change", () => {
-    agentsState.contexto = ctxBox.checked;
-  });
-  ctx.append(ctxBox, el("span", "orq-ctx-text", "Usar esta conversa como contexto"));
-  const aprovar = el("label", "orq-check");
-  const aprovarBox = el("input");
-  aprovarBox.type = "checkbox";
-  aprovarBox.checked = agentsState.aprovar;
-  aprovarBox.addEventListener("change", () => {
-    agentsState.aprovar = aprovarBox.checked;
-  });
-  aprovar.append(aprovarBox, el("span", "", "Aprovar antes de continuar"));
-  aprovar.title = "Depois de cada etapa que outras usam, a equipe espera você aprovar ou pedir para refazer.";
-  opts.append(juntar, aprovar, ctx);
-  box.append(opts);
-
-  const trocas = el("details", "orq-trocas");
-  trocas.append(el("summary", "", "Trocar modelo só desta vez"));
-  trocas.append(el("div", "orq-trocas-body"));
-  paintTrocas(trocas);
-  box.append(trocas);
-
-  const actions = el("div", "orq-actions");
-  const go = el("button", "orq-go", "Orquestrar");
-  go.type = "submit";
-  const stop = button("Cancelar", async () => {
-    if (!main.job) return;
-    stop.disabled = true;
-    stop.textContent = "Cancelando…";
-    try {
-      await cancelJob(main.job.id);
-    } catch (error) {
-      stop.disabled = false;
-      stop.textContent = "Cancelar";
-      toast(`Não consegui cancelar: ${error.message}`);
-    }
-  }, "orq-cancel hidden");
-  const resumoBtn = resumoButton(() => main.job, () => main.watcher);
-  resumoBtn.classList.add("orq-resumo", "hidden");
-  actions.append(go, stop, resumoBtn, el("span", "orq-clock"));
-  box.append(actions);
-  box.append(el("div", "plano"));
-  box.append(el("p", "orq-err err hidden"));
-
-  box.addEventListener("submit", (event) => {
-    event.preventDefault();
-    startOrquestrar();
-  });
-  return box;
-}
-
-function paintTrocas(details) {
-  const body = $(".orq-trocas-body", details);
-  if (!body) return;
-  body.innerHTML = "";
-  const chosen = agentsState.list.filter((agent) => agentsState.chosen.has(agent.id));
-  if (!chosen.length) body.append(el("small", "", "Marque pelo menos um agente."));
-  for (const agent of chosen) {
-    const troca = agentsState.trocas[agent.id] || {};
-    const row = el("div", "troca-row");
-    const model = modelSelect(agent.provider, troca.model || agent.model, "troca-model");
-    const effort = effortSelect(troca.effort || agent.effort, "troca-effort");
-    const update = () => {
-      const changed = model.value !== (agent.model || "") || effort.value !== (agent.effort || "");
-      if (changed) agentsState.trocas[agent.id] = { model: model.value, effort: effort.value };
-      else delete agentsState.trocas[agent.id];
-      $$(`.agent-card[data-id="${agent.id}"] .agent-meta`, agentsPanel).forEach((node) => {
-        node.textContent = agentMeta(agent);
-      });
-    };
-    model.addEventListener("change", update);
-    effort.addEventListener("change", update);
-    row.append(el("span", `who ${agent.provider}`, agent.nome), model, effort);
-    body.append(row);
-  }
-}
-
-/* A caixa "usar esta conversa" só aparece quando há um fio aberto. */
-function syncAgentsContext() {
-  const ctx = $(".orq-ctx", agentsPanel);
-  if (!ctx) return;
-  const aberto = thread.raiz != null && Boolean($(".fio-dock", results)) && !results.classList.contains("is-chat");
-  ctx.classList.toggle("hidden", !aberto);
-  if (aberto) $(".orq-ctx-text", ctx).textContent = `Usar esta conversa (#${thread.raiz}) como contexto`;
-}
-
-function orqError(message) {
-  const box = $(".orq-err", agentsPanel);
-  if (!box) return;
-  box.textContent = message || "";
-  box.classList.toggle("hidden", !message);
-}
-
-function startOrquestrar() {
-  return withSendLock("orq", startOrquestrarNow);
-}
-
-async function startOrquestrarNow() {
-  orqError("");
-  if (main.job && main.job.status === "running") {
-    orqError("Já tem uma tarefa rodando. Espere ou cancele.");
-    return;
-  }
-  const objetivo = ($(".orq-text", agentsPanel).value || "").trim();
-  if (!objetivo) {
-    orqError("Escreva o objetivo da equipe.");
-    return;
-  }
-  const agentes = [...agentsState.chosen];
-  if (!agentes.length) {
-    orqError("Marque pelo menos um agente.");
-    return;
-  }
-  const usarFio = agentsState.contexto && !$(".orq-ctx", agentsPanel).classList.contains("hidden");
-  let data;
-  const go = $(".orq-go", agentsPanel);
-  if (go) go.disabled = true;
-  try {
-    const anexos = await agentsAtt.upload();
-    data = await startJob(
-      {
-        kind: "orquestrar",
-        objetivo,
-        agentes,
-        juntar: agentsState.juntar,
-        aprovar: agentsState.aprovar,
-        run_id: usarFio ? thread.lastId : null,
-        trocas: agentsState.trocas,
-        ...(anexos.length ? { anexos } : {}),
-      },
-      "orq",
-    );
-    if (anexos.length) agentsAtt.clear();
-  } catch (error) {
-    if (go) go.disabled = false;
-    orqError(error.message);
-    return;
-  }
-  clearDraft("orq");
-  agentsState.objetivo = "";
-  $(".orq-text", agentsPanel).value = "";
-  main.baseMs = 0;
-  main.baseAt = Date.now();
-  stopChatLive();
-  followMainJob(data.job);
-}
-
-function mandarAgente(agent) {
-  return withSendLock("orq", () => mandarAgenteNow(agent));
-}
-
-async function mandarAgenteNow(agent) {
-  orqError("");
-  const pedido = ($(".orq-text", agentsPanel).value || "").trim();
-  if (!pedido) {
-    orqError(`Escreva na caixa Orquestrar o pedido para ${agent.nome}.`);
-    $(".orq-text", agentsPanel).focus();
-    return;
-  }
-  if (main.job && main.job.status === "running") {
-    orqError("Já tem uma tarefa rodando. Espere ou cancele.");
-    return;
-  }
-  const troca = agentsState.trocas[agent.id] || {};
-  let data;
-  try {
-    data = await startJob(
-      {
-        kind: "ask",
-        provider: agent.provider,
-        model: troca.model || agent.model || "",
-        effort: troca.effort || agent.effort || "",
-        system: agent.papel || "",
-        prompt: pedido,
-      },
-      "orq",
-    );
-  } catch (error) {
-    orqError(error.message);
-    return;
-  }
-  clearDraft("orq");
-  agentsState.objetivo = "";
-  $(".orq-text", agentsPanel).value = "";
-  main.baseMs = 0;
-  main.baseAt = Date.now();
-  stopChatLive();
-  followMainJob(data.job);
-}
-
-function agentCard(agent) {
-  const card = el("article", `agent-card ${agent.provider}`);
-  card.dataset.id = agent.id;
-  const top = el("header");
-  top.append(el("strong", "", `${agent.emoji ? `${agent.emoji} ` : ""}${agent.nome}`));
-  top.append(el("small", "agent-meta", agentMeta(agent)));
-  card.append(top);
-  if (agent.papel) card.append(el("p", "agent-papel", agent.papel));
-  const actions = el("div", "agent-actions");
-  actions.append(
-    button("Mandar pedido", () => mandarAgente(agent), "agent-send"),
-    button("Editar", () => {
-      agentsState.editing = agent.id;
-      renderAgents();
-    }),
-    button("Apagar", async () => {
-      const sim = await confirmar({
-        titulo: `Apagar o agente ${agent.nome}?`,
-        texto: "Ele sai da lista de agentes. Isso não pode ser desfeito.",
-        ok: "Apagar",
-        perigo: true,
-      });
-      if (!sim) return;
-      try {
-        await api("/api/agents/apagar", { method: "POST", json: { id: agent.id } });
+    const papel = el("small", "texto", agent.papel || "");
+    const row = linhaCasa(fig(agent.provider), agent.nome, [agentMeta(agent), papel], [
+      button("Mandar pedido", () => mandarAgente(agent), "b-linha agent-send"),
+      bIcone("editar", `Editar ${agent.nome}`, () => abrirCasa("agentes", { editar: agent })),
+      bIcone("lixo", `Apagar ${agent.nome}`, async () => {
+        const sim = await confirmar({ titulo: `Apagar o agente ${agent.nome}?`, texto: "Ele sai da equipe. Não dá para desfazer.", ok: "Apagar", perigo: true });
+        if (!sim) return;
+        if (!(await postJson("/api/agents/apagar", { id: agent.id }))) return;
         agentsState.chosen.delete(agent.id);
         saveChosen();
-        await loadAgents();
-      } catch (error) {
-        orqError(error.message);
-      }
-    }, "agent-del"),
-  );
-  card.append(actions);
-  return card;
-}
+        abrirCasa("agentes");
+      }, "agent-del"),
+    ]);
+    row.dataset.id = agent.id;
+    lista.append(row);
+  }
+  casa.append(lista);
+  const primeiro = $(".agent-form input", casa);
+  if (primeiro) primeiro.focus();
+};
 
 function agentForm(agent) {
-  const form = el("form", "agent-form");
-  form.autocomplete = "off";
-  const field = (text, input) => {
-    const wrap = el("label", "agent-field");
-    wrap.append(el("span", "", text), input);
-    return wrap;
-  };
+  const box = el("form", "form-casa agent-form");
+  box.autocomplete = "off";
   const nome = el("input");
   nome.value = agent ? agent.nome : "";
   nome.placeholder = "Ex.: Pesquisador";
   nome.required = true;
   const emoji = el("input");
   emoji.value = agent ? agent.emoji || "" : "";
-  emoji.placeholder = "🙂";
   emoji.maxLength = 8;
   const provider = el("select");
   for (const [value, text] of [["claude", "Claude"], ["codex", "Codex"]]) {
@@ -3806,228 +4205,208 @@ function agentForm(agent) {
   const papel = el("textarea");
   papel.rows = 5;
   papel.value = agent ? agent.papel || "" : "";
-  papel.placeholder = "Instruções do agente: quem ele é, o que entrega, o que evitar.";
-  const row = el("div", "agent-row");
-  row.append(field("Nome", nome), field("Emoji", emoji));
-  const row2 = el("div", "agent-row");
-  row2.append(field("IA", provider), field("Modelo", model), field("Esforço", effort));
-  const actions = el("div", "agent-actions");
-  const save = el("button", "agent-save", agent ? "Salvar" : "Criar agente");
+  papel.placeholder = "Quem ele é, o que entrega e o que deve evitar.";
+  const linha1 = el("div", "form-linha");
+  linha1.append(campoCasa("Nome", nome), campoCasa("Emoji (opcional)", emoji));
+  const linha2 = el("div", "form-linha");
+  linha2.append(campoCasa("IA", provider), campoCasa("Modelo", model), campoCasa("Esforço", effort));
+  const save = el("button", "b-cheio agent-save", agent ? "Salvar" : "Criar agente");
   save.type = "submit";
-  actions.append(save, button("Cancelar", () => {
-    agentsState.editing = null;
-    renderAgents();
-  }));
-  const err = el("p", "err hidden");
-  form.append(el("strong", "", agent ? `Editar ${agent.nome}` : "Novo agente"), row, row2, field("Papel", papel), actions, err);
-  form.addEventListener("submit", async (event) => {
+  const acoes = el("div", "linha-botoes");
+  acoes.append(save, button("Cancelar", () => abrirCasa("agentes"), "b-quieto"));
+  const err = el("p", "err-texto");
+  err.hidden = true;
+  err.setAttribute("role", "alert");
+  const valores = () => ({ id: agent ? agent.id : null, nome: nome.value, emoji: emoji.value, provider: provider.value, model: model.value, effort: effort.value, papel: papel.value });
+  const inicial = JSON.stringify(valores());
+  guarda = { titulo: agent ? "Descartar as mudanças neste agente?" : "Descartar este agente?", mudou: () => box.isConnected && JSON.stringify(valores()) !== inicial };
+  box.append(el("h3", "", agent ? `Editar ${agent.nome}` : "Novo agente"), linha1, linha2, campoCasa("Papel", papel), err, acoes);
+  box.addEventListener("submit", async (event) => {
     event.preventDefault();
     save.disabled = true;
     try {
-      const data = await api("/api/agents/salvar", {
-        method: "POST",
-        json: {
-          id: agent ? agent.id : null,
-          nome: nome.value,
-          emoji: emoji.value,
-          provider: provider.value,
-          model: model.value,
-          effort: effort.value,
-          papel: papel.value,
-        },
-      });
-      agentsState.editing = null;
+      const data = await api("/api/agents/salvar", { method: "POST", json: valores() });
+      guarda = null;
       if (!agent && data.agent) {
         agentsState.chosen.add(data.agent.id);
         saveChosen();
       }
-      await loadAgents();
+      toast(agent ? "Agente salvo." : "Agente criado.", { bad: false });
+      abrirCasa("agentes");
     } catch (error) {
       err.textContent = error.message;
-      err.classList.remove("hidden");
+      err.hidden = false;
       save.disabled = false;
     }
   });
-  return form;
+  return box;
 }
 
-/* Plano ao vivo: cada tarefa com o agente, o estado e o tempo. */
-function paintPlano(job) {
-  const box = $(".plano", agentsPanel);
-  if (!box) return;
-  const running = job.status === "running";
-  const actions = $(".orq-actions", agentsPanel);
-  if (actions) {
-    $(".orq-go", actions).disabled = running;
-    const stop = $(".orq-cancel", actions);
-    stop.classList.toggle("hidden", !running);
-    if (!running) {
-      stop.disabled = false;
-      stop.textContent = "Cancelar";
-    }
-    const resumoBtn = $(".orq-resumo", actions);
-    resumoBtn.classList.toggle("hidden", !running);
-    syncResumoButton(resumoBtn, job);
-    $(".orq-clock", actions).textContent = running ? `Rodando… ${clock(job.elapsed_ms)}` : "";
+/* ---------- ajustes: permissão do Claude e reserva ---------- */
+
+let ajustes = null; // o que GET /api/config devolve
+
+async function lerAjustes() {
+  try {
+    const data = await api("/api/config");
+    ajustes = Array.isArray(data.permissao_opcoes) ? data : null;
+  } catch (error) {
+    ajustes = null;
   }
-  // A pessoa está digitando um ajuste? Não redesenha por baixo dela (só o cabeçalho acima já foi atualizado).
-  if (box.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return;
-  // Só redesenha o plano quando algo mudou de verdade; entre uma consulta e outra só os tempos andam.
-  const sig = JSON.stringify([
-    job.status,
-    job.resumo_estado,
-    (job.resumo || "").length,
-    (job.plano || []).map((t) => [t.estado, t.titulo, t.agente, t.refeita, t.depende_de, t.ms != null]),
-  ]);
-  if (box.dataset.sig === sig) {
-    for (const tarefa of job.plano || []) {
-      const ms = tarefa.ms != null ? $(`small[data-ms="${tarefa.indice ?? ""}"]`, box) : null;
-      if (ms) ms.textContent = clock(tarefa.ms);
-    }
-    return;
-  }
-  box.dataset.sig = sig;
-  box.innerHTML = "";
-  const plano = job.plano || [];
-  const status = { running: "trabalhando", done: "pronto", cancelled: "cancelado", error: "erro" }[job.status] || job.status;
-  const head = el("header", "plano-head");
-  head.append(el("strong", "", "Plano"), el("span", `plano-estado ${job.status}`, status));
-  box.append(head);
-  if (!plano.length) {
-    box.append(el("p", "plano-vazio", running ? "O planejador está dividindo as tarefas…" : "Sem plano."));
-  }
-  const list = el("ol", "plano-lista");
-  for (const tarefa of plano) {
-    const item = el("li", `tarefa ${tarefa.estado}`);
-    const top = el("div", "tarefa-top");
-    top.append(
-      el("span", `tarefa-estado ${tarefa.estado}`, ESTADO_PLANO[tarefa.estado] || tarefa.estado),
-      el("strong", "", `${tarefa.emoji ? `${tarefa.emoji} ` : ""}${tarefa.agente}`),
-    );
-    if (tarefa.ms != null) {
-      const ms = el("small", "", clock(tarefa.ms));
-      ms.dataset.ms = String(tarefa.indice ?? "");
-      top.append(ms);
-    }
-    item.append(top, el("span", "tarefa-titulo", tarefa.titulo));
-    if ((tarefa.depende_de || []).length) {
-      item.append(el("small", "tarefa-deps", `depois de ${tarefa.depende_de.map((dep) => dep + 1).join(", ")}`));
-    }
-    if (tarefa.estado === "aguardando" && running) item.append(aprovacaoRow(job, tarefa));
-    list.append(item);
-  }
-  if (plano.length) box.append(list);
-  if (job.resumo || job.resumo_estado === "gerando") {
-    const resumo = resumoBox(job);
-    if (resumo) box.append(resumo);
-  }
+  if (tela === "inicio") pintarAvisoPermissao();
 }
 
-/* Etapa pronta esperando a pessoa: Aprovar (as dependentes andam) ou Refazer (com ajuste opcional). */
-function aprovacaoRow(job, tarefa) {
-  const row = el("div", "tarefa-acoes aprovar");
-  const ajuste = el("input", "tarefa-ajuste");
-  ajuste.placeholder = "Ajuste para refazer (opcional)";
-  ajuste.value = agentsState.ajustes[tarefa.indice] || "";
-  ajuste.addEventListener("input", () => {
-    agentsState.ajustes[tarefa.indice] = ajuste.value;
-  });
-  const decidir = (acao) =>
-    withSendLock(`etapa.${job.id}.${tarefa.indice}`, async () => {
-      row.querySelectorAll("button").forEach((item) => {
-        item.disabled = true;
-      });
-      try {
-        const data = await api(`/api/jobs/${encodeURIComponent(job.id)}/etapa`, {
-          method: "POST",
-          json: { indice: tarefa.indice, acao, pedido: acao === "refazer" ? ajuste.value.trim() : "" },
-        });
-        delete agentsState.ajustes[tarefa.indice];
-        ajuste.blur();
-        paintPlano(data.job);
-      } catch (error) {
-        orqError(error.message);
-        row.querySelectorAll("button").forEach((item) => {
-          item.disabled = false;
-        });
+/* Enquanto a pessoa não escolheu, o começo explica como o Claude está trabalhando. */
+function pintarAvisoPermissao() {
+  const comecos = $("#comecos");
+  $(".aviso-permissao", comecos)?.remove();
+  if (!ajustes || ajustes.permissao_escolhida || !disponivel("claude") || !ias) return;
+  const atual = ajustes.permissao_opcoes.find((item) => item.id === ajustes.permissao_efetiva);
+  if (!atual) return;
+  const linha = el("p", "nota-casa aviso-permissao", `Permissão do Claude: ${atual.nome.toLowerCase()}. ${atual.descricao} `);
+  linha.append(button("Mudar", () => abrirCasa("ajustes"), "b-texto"));
+  comecos.append(linha);
+}
+
+casas.ajustes = async (token) => {
+  ajustes = await api("/api/config");
+  if (!stillNav(token)) return;
+  const casa = casaNode("Permissão e reserva", "O que o Claude pode fazer neste computador e o que acontece quando uma IA chega ao limite.");
+  const salvar = async (json, aviso) => {
+    const data = await postJson("/api/config", json);
+    if (data) {
+      ajustes = data;
+      toast(aviso, { bad: false });
+    }
+    return Boolean(data);
+  };
+  const grupo = el("div", "lista opcoes");
+  grupo.setAttribute("role", "group");
+  grupo.setAttribute("aria-label", "Permissão do Claude");
+  const opcoes = ajustes.permissao_opcoes || [];
+  const marcar = () => $$("input", grupo).forEach((input) => (input.checked = input.value === ajustes.permissao_efetiva));
+  for (const opcao of opcoes) {
+    const linha = el("label", "opcao");
+    const radio = el("input");
+    radio.type = "radio";
+    radio.name = "permissao";
+    radio.value = opcao.id;
+    radio.addEventListener("change", async () => {
+      if (opcao.id === "livre") {
+        const sim = await confirmar({ titulo: "Deixar o Claude agir livremente?", texto: `${opcao.descricao} Ele poderá mudar e apagar arquivos e rodar programas sem perguntar.`, ok: "Deixar livre", perigo: true });
+        if (!sim) return marcar();
       }
+      await salvar({ permissao: opcao.id }, `Permissão do Claude: ${opcao.nome.toLowerCase()}.`);
+      marcar();
+      return undefined;
     });
-  row.append(ajuste, button("Aprovar", () => decidir("aprovar"), "tarefa-ok"), button("Refazer", () => decidir("refazer"), "tarefa-redo"));
-  return row;
-}
-
-/* O painel Agentes começa recolhido e a escolha fica lembrada. */
-const AGENTS_OPEN_KEY = "mesa.agentes.aberto";
-
-function readFlag(key) {
-  try {
-    return localStorage.getItem(key);
-  } catch (error) {
-    return null;
+    linha.append(radio, el("strong", "", opcao.nome), el("small", "", opcao.descricao));
+    grupo.append(linha);
   }
-}
-
-function setAgentsOpen(open, persist = true) {
-  $(".res-body").classList.toggle("show-agents", open);
-  const toggle = $("#agents-toggle");
-  toggle.setAttribute("aria-expanded", String(open));
-  toggle.classList.toggle("is-on", open);
-  if (!persist) return;
-  try {
-    localStorage.setItem(AGENTS_OPEN_KEY, open ? "1" : "0");
-  } catch (error) {
-    /* armazenamento bloqueado */
+  marcar();
+  if (opcoes.length) casa.append(el("h3", "grupo", "Permissão do Claude"), grupo);
+  const reserva = el("div", "lista opcoes");
+  const linha = el("label", "opcao");
+  const caixa = el("input");
+  caixa.type = "checkbox";
+  caixa.id = "auto-reserva";
+  caixa.checked = Boolean(ajustes.auto_reserva);
+  caixa.addEventListener("change", async () => {
+    const quer = caixa.checked;
+    if (!(await salvar({ auto_reserva: quer }, quer ? "Reserva ligada." : "Reserva desligada."))) caixa.checked = !quer;
+  });
+  linha.append(caixa, el("strong", "", "Passar para a outra IA quando uma chegar ao limite"), el("small", "", "A outra IA recebe o que já estava pronto e termina o pedido."));
+  reserva.append(linha);
+  casa.append(el("h3", "grupo", "Reserva"), reserva);
+  if (ajustes.pasta_trabalho) {
+    const lista = el("ul", "lista");
+    lista.append(linhaCasa(svg("pasta"), "Pasta de trabalho", ajustes.pasta_trabalho, [button("Abrir", () => postJson("/api/abrir", { path: "mesa:pasta" }), "b-linha")]));
+    casa.append(el("h3", "grupo", "Onde as IAs trabalham"), lista);
   }
-}
+};
 
-$("#agents-toggle").addEventListener("click", () => {
-  setAgentsOpen(!$(".res-body").classList.contains("show-agents"));
-});
+/* ---------- o que recursos.js usa ---------- */
 
-/* ---------- início ---------- */
+window.Mesa = {
+  $, $$, el, button, bTexto, bIcone, svg, fig, api, toast, anunciar, copyText, confirmar, janela, label, dolar, clock, localWhen, modeloEsforco, effortSelect, modelSelect, fillModelSelect,
+  casas, abrirCasa, casaNode, linhaCasa, campoCasa, stillNav, porTexto, postJson, novoPedido,
+  proteger: (nova) => (guarda = nova),
+  carregarReceitas,
+  prontas: PRONTAS,
+  usarEmPedidoNovo,
+  /* Aplica a IA, o modelo e o esforço de uma receita. */
+  escolher({ provider, model, effort }) {
+    if (provider) escolherQuem(QUEM.find((q) => q.mode === "ask" && q.provider === provider) || QUEM[0]);
+    if (model) {
+      const opcao = [...$("#model").options].find((o) => o.value === model) || [...$("#model").options].find((o) => o.value.toLowerCase().includes(String(model).toLowerCase()));
+      if (opcao) $("#model").value = opcao.value;
+    }
+    if (effort) setSelect($("#effort"), effort);
+    savePrefs();
+    pintarQuem();
+  },
+  quandoVolta,
+  noLimite,
+  estadoIAs: () => ias,
+  pedidoAtual: () => ({ texto: promptBox.value, provider: $("#provider").value, model: $("#model").value, effort: $("#effort").value }),
+};
+
+/* ---------- abertura ---------- */
 
 async function resumeRunningJob() {
+  let jobs = [];
   try {
-    const data = await api("/api/jobs");
-    const jobsList = data.jobs || [];
-    const seguindo = jobsList.find((job) => job.status === "running" && job.kind === "seguir");
-    if (seguindo && seguindo.raiz != null) {
-      await openFio(seguindo.raiz);
-      if ($(".fio-live", results)) followThreadJob(seguindo);
-      return;
-    }
-    const running = jobsList.find((job) => job.status === "running" && job.kind !== "continuar" && job.kind !== "seguir");
-    if (running) {
-      main.baseMs = running.elapsed_ms || 0;
-      main.baseAt = Date.now();
-      followMainJob(running);
-    }
+    jobs = ((await api("/api/jobs")).jobs || []).filter((job) => job.status === "running");
   } catch (error) {
-    /* sem jobs para retomar */
+    return;
   }
+  const seguindo = jobs.find((job) => job.kind === "seguir" && job.raiz != null);
+  const outro = jobs.find((job) => job.kind !== "continuar" && job.kind !== "seguir");
+  const livre = tela === "inicio";
+  if (outro && !main.busy) followMainJob(outro, { mostrar: livre && !seguindo });
+  if (seguindo && livre) {
+    activeRunId = seguindo.raiz;
+    await openFio(seguindo.raiz);
+    marcarHistorico();
+  }
+}
+
+/* O rascunho do antigo painel Orquestrar passa para o campo único. */
+function juntarRascunhoAntigo() {
+  const antigo = readDraft("orq");
+  if (!antigo) return;
+  const atual = readDraft("main");
+  gravarRascunho("main", atual.trim() && atual !== antigo ? `${atual}\n\n${antigo}` : antigo);
+  clearDraft("orq");
 }
 
 async function start() {
-  setHistoryCollapsed(readFlag(HISTORY_COLLAPSED_KEY) === "1", false);
-  setAgentsOpen(readFlag(AGENTS_OPEN_KEY) === "1", false);
+  juntarRascunhoAntigo();
   const prefs = readPrefs();
-  setMode(prefs.mode || "ask");
+  mode = QUEM.some((q) => q.mode === prefs.mode) ? prefs.mode : "ask";
   setSelect($("#provider"), prefs.provider);
   setSelect($("#effort"), prefs.effort);
   setSelect($("#first"), prefs.first);
   setSelect($("#second"), prefs.second);
   fillModels(prefs.model);
-  if (!promptBox.value) promptBox.value = readDraft("main");
-  loadStatus();
+  promptBox.value = readDraft("main");
+  pintarInicio();
+  const estado = loadStatus();
   loadHistory();
   refreshFilaCount();
+  estado.then(lerAjustes);
+  carregarReceitas();
   setInterval(pollOnce, 30000);
+  const agentes = loadAgents();
+  const retomar = resumeRunningJob();
   await loadModels();
-  fillModels(prefs.model);
-  await loadAgents();
-  await resumeRunningJob();
-  if (!results.children.length) results.append(emptyState());
-  scheduleRota();
+  if (!$("#quem").contains(document.activeElement)) fillModels(readPrefs().model ?? prefs.model);
+  await agentes;
+  await retomar;
+  if (noFio()) montarFioModels();
+  pintarEquipe();
+  pintarQuem();
 }
 
-start();
+// recursos.js registra as seções dele antes de a tela começar.
+document.addEventListener("DOMContentLoaded", start);

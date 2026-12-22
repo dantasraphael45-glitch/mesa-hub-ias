@@ -16,7 +16,7 @@ Mesa is an independent project. It is not an Anthropic or OpenAI product, and ne
 > The responses shown in the images on this page are samples.
 
 > [!WARNING]
-> **Mesa lets the AIs act on your computer.** For work requests, Claude runs **without asking permission** to read, change or delete files and to run commands. Read [Privacy and security](#privacy-and-security) before using it.
+> **Check Mais → Permissão e reserva before sending requests.** New installations start with restricted Claude access and fallback disabled. Upgrades with existing history may retain unrestricted access, including commands without confirmation.
 
 ## What it does
 
@@ -26,7 +26,9 @@ Mesa is an independent project. It is not an Anthropic or OpenAI product, and ne
 - **Conversa** (conversation): the two discuss and deliver a final version.
 - **Agentes** and **Orquestrar** (agents and orchestrate): a team with roles (scriptwriter, reviewer, image designer, programmer, or your own) splits a goal into steps.
 - **Continue:** resumes a conversation where it stopped, including conversations you already had in Claude Code and Codex.
-- **Fallback:** if one AI hits its usage limit, another takes over.
+- **Projects** group conversations, context and working folders. Save replies as TXT, Markdown or Word files.
+- **Fila** lets you schedule, edit, reorder and pause Claude and Codex requests. The Cursor queue is separate under **Mais**.
+- **Optional fallback** lets another AI take over when the first one reaches a usage limit.
 - **Attachments, searchable history, gallery, usage, request templates and backup.**
 
 ![Two answers, from Claude and Codex, to the same request (sample answers)](docs/img/mesa-juntas.png)
@@ -68,11 +70,11 @@ The window opens in Edge or Chrome (or your default browser) at `http://127.0.0.
 
 ## First use
 
-1. Under **Estado** (status), check that Claude and Codex show as available.
+1. Check provider availability above the message box. Under **Mais**, choose a theme and review **Permissão e reserva**.
 2. Type your request in **Pedido**. Start with something harmless, such as "Write 5 short hooks for a video about coffee".
-3. Keep **Uma IA** and **Automático**, or pick another mode.
+3. Click **Automático** to choose who replies or let Mesa decide.
 4. Press **Enviar** (send), or Ctrl+Enter.
-5. To go on in the same conversation, use **Continuar esta conversa** below the answer.
+5. Send the next message in the same conversation to continue.
 
 By default the AIs answer in Portuguese unless you ask for another language. They work in the `aplicativo` folder inside your Windows profile. To use a different one, copy `.env.example` to `.env`, add the line below (with your folder) and restart Mesa:
 
@@ -80,7 +82,7 @@ By default the AIs answer in Portuguese unless you ask for another language. The
 MESA_PASTA=D:\my-projects
 ```
 
-This folder does **not** stop Claude from reaching the rest of the computer. To restart, closing the window is not enough, because the server keeps running: end the `pythonw` process in Task Manager (or reboot) and open it again.
+In unrestricted mode the working folder does not limit Claude. To restart, stop the server process and run the launcher again. Closing the window leaves the server running.
 
 Optional keys (Anthropic API, Grok) and other settings are in the [technical reference](docs/referencia.md) (in Portuguese).
 
@@ -90,7 +92,7 @@ Optional keys (Anthropic API, Grok) and other settings are in the [technical ref
 
 | AI | In work requests |
 |---|---|
-| **Claude** (command line) | Runs with `--dangerously-skip-permissions`: it **does not ask for confirmation**. It can read, change and delete whatever your Windows user can, run commands, and use the plugins and connectors you have configured |
+| **Claude** (command line) | **Segura** allows reading and editing in the working folder, without commands, plugins or connectors. **Livre** grants the privileges of your Windows account, including deleting files and running commands without confirmation |
 | **Codex** | Runs in Codex's own `workspace-write` sandbox: writing is confined to the working folder (plus the generated-images folder for image requests). Reading is **not** restricted by Mesa |
 
 Recommended precautions:
@@ -104,11 +106,11 @@ Recommended precautions:
 - History, attachments and backups stay on your computer, inside the project folder, **unencrypted**.
 - Requests, attachments and whatever the AI reads to answer are sent to the service of the AI in use (Anthropic, OpenAI and, if you set up Grok, Cursor or xAI).
 - The **summary** of a job is written by Claude, even when Codex did the work.
-- **Fallback is on by default:** at a usage limit, the work moves to another service. To turn it off, create `data/config.json` containing `{"auto_reserva": false}`.
+- If **fallback** is enabled, another service may receive your request and partial work. Review project memory too, as it is sent as context.
 
 **Access to the screen**
 
-Mesa listens only on `127.0.0.1` and requires a token, which protects against websites open in your browser. It does **not** protect against other programs or other users on the same computer, who can open the local address. Do not use it on a shared computer and do not expose the port to the network.
+Mesa listens on `127.0.0.1`. Use `py -3 abrir.py` to open it, including after a server restart. The launcher authorizes the window with a single-use ticket. Typing the address in a new browser does not grant access. Programs running under your Windows account can also obtain access. Keep the port off the network.
 
 To report a security issue, see [SECURITY.md](SECURITY.md).
 

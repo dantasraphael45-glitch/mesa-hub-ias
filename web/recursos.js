@@ -1,42 +1,11 @@
 "use strict";
 
-/* Recursos extras da Mesa: Uso (R1), Modelos (R2), Player (R3), Aviso ao terminar (R4),
-   Galeria (R7) e Limpar/backup (R11). Independente do app.js: só toca o DOM e a API. */
-(function () {
-  const $ = (selector, root = document) => root.querySelector(selector);
-  const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
-
-  function h(tag, cls, text) {
-    const node = document.createElement(tag);
-    if (cls) node.className = cls;
-    if (text !== undefined && text !== null) node.textContent = text;
-    return node;
-  }
-
-  function btn(label, onClick, cls = "") {
-    const node = h("button", `rec-b ${cls}`.trim(), label);
-    node.type = "button";
-    node.addEventListener("click", onClick);
-    return node;
-  }
-
-  async function api(url, json) {
-    const options = json === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(json) };
-    let response;
-    try {
-      response = await fetch(url, options);
-    } catch (error) {
-      throw new Error("Sem conexão com a Mesa. Ela está aberta?");
-    }
-    let data = {};
-    try {
-      data = await response.json();
-    } catch (error) {
-      data = {};
-    }
-    if (!response.ok) throw new Error(data.error || `Falha (${response.status})`);
-    return data;
-  }
+/* Seções extras da Mesa: Uso e teto (R1), Receitas (R2), Galeria (R7) e Limpeza e backup (R11);
+   mais o player nos cartões (R3) e o aviso ao terminar (R4). Usa as peças que app.js deixa em window.Mesa. */
+(() => {
+  const M = window.Mesa;
+  const { $, $$, el, button, bTexto, bIcone, svg, fig, toast, confirmar, casas, abrirCasa, casaNode, linhaCasa, campoCasa } = M;
+  const api = (url, json) => M.api(url, json === undefined ? {} : { method: "POST", json });
 
   const store = {
     get(key, fallback) {
@@ -57,755 +26,568 @@
   };
 
   const usd = (n) => `US$ ${Number(n || 0).toFixed(2).replace(".", ",")}`;
-  const usd4 = (n) => `US$ ${Number(n || 0).toFixed(4).replace(".", ",")}`;
-  const iaNome = (ia) => ({ claude: "Claude", codex: "Codex", grok: "Grok", cursor: "Cursor" })[ia] || ia;
+  const pedidos = (n) => `${n} ${n === 1 ? "pedido" : "pedidos"}`;
+  const arquivos = (n) => `${n} ${n === 1 ? "arquivo" : "arquivos"}`;
   function bytesH(n) {
     const v = Number(n || 0);
+    const br = (x) => x.toLocaleString("pt-BR", { maximumFractionDigits: 1 });
     if (v < 1024) return `${v} B`;
-    if (v < 1024 ** 2) return `${(v / 1024).toFixed(1)} KB`;
-    if (v < 1024 ** 3) return `${(v / 1024 ** 2).toFixed(1)} MB`;
-    return `${(v / 1024 ** 3).toFixed(2)} GB`;
+    if (v < 1024 ** 2) return `${br(v / 1024)} KB`;
+    if (v < 1024 ** 3) return `${br(v / 1024 ** 2)} MB`;
+    return `${br(v / 1024 ** 3)} GB`;
   }
   function tempoH(ms) {
     const s = Math.round(Number(ms || 0) / 1000);
-    if (s < 60) return `${s}s`;
+    if (s < 60) return `${s} s`;
     const m = Math.floor(s / 60);
-    return m < 60 ? `${m}min ${s % 60}s` : `${Math.floor(m / 60)}h ${m % 60}min`;
+    return m < 60 ? `${m} min ${s % 60} s` : `${Math.floor(m / 60)} h ${m % 60} min`;
+  }
+  const diaCurto = (iso) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
+  const opcoes = (select, pares, valor = "") => {
+    for (const [v, t] of pares) {
+      const option = el("option", "", t);
+      option.value = v;
+      select.append(option);
+    }
+    select.value = valor;
+    return select;
+  };
+  const vazia = (texto) => el("li", "vazia-linha", texto);
+  const grupo = (texto) => el("h3", "grupo", texto);
+
+  /* O ponto no botão Mais avisa que há algo a ver dentro do menu. */
+  const avisos = { teto: "", limpeza: "" };
+  function pintarPonto() {
+    const texto = avisos.teto || avisos.limpeza;
+    $("#mais-ponto").hidden = !texto;
+    $("#limpar-ponto").hidden = !avisos.limpeza;
+    $("#mais-btn").title = texto;
   }
 
-  /* ---------- janela (modal) ---------- */
+  /* ---------- R1 · uso e teto ---------- */
 
-  let overlay = null;
-  let onClose = null;
-
-  function fechar() {
-    if (overlay) overlay.remove();
-    overlay = null;
-    if (onClose) onClose();
-    onClose = null;
-  }
-
-  function abrir(titulo, classe = "") {
-    fechar();
-    overlay = h("div", "rec-overlay");
-    overlay.setAttribute("role", "dialog");
-    overlay.setAttribute("aria-modal", "true");
-    overlay.setAttribute("aria-label", titulo);
-    const panel = h("div", `rec-panel ${classe}`.trim());
-    const head = h("div", "rec-head");
-    head.append(h("h2", "", titulo));
-    const x = h("button", "rec-x", "×");
-    x.type = "button";
-    x.setAttribute("aria-label", "Fechar");
-    x.addEventListener("click", fechar);
-    head.append(x);
-    const body = h("div", "rec-body");
-    panel.append(head, body);
-    overlay.append(panel);
-    overlay.addEventListener("mousedown", (event) => {
-      if (event.target === overlay) fechar();
-    });
-    document.body.append(overlay);
-    return body;
-  }
-
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && overlay) fechar();
-  });
-
-  /* ---------- botões na barra ---------- */
-
-  const bar = $(".bar-actions");
-  const botoes = {};
-
-  function criarBotao(id, rotulo, onClick) {
-    const b = h("button", "rec-btn", rotulo);
-    b.type = "button";
-    b.dataset.rec = id;
-    b.addEventListener("click", () => {
-      pedirNotificacao();
-      onClick();
-    });
-    if (bar) bar.append(b);
-    botoes[id] = b;
-    return b;
-  }
-
-  if (bar) bar.append(h("span", "rec-sep"));
-  criarBotao("uso", "Uso", abrirUso);
-  criarBotao("modelos", "Modelos", abrirModelos);
-  criarBotao("galeria", "Galeria", () => abrirGaleria());
-  criarBotao("limpar", "Limpar", abrirLimpar);
-  const botaoSom = criarBotao("som", "", alternarSom);
-
-  /* ---------- R1 · Uso e custo ---------- */
-
-  const chip = h("span", "rec-chip", "");
-  botoes.uso.append(chip);
-
-  async function atualizarChip() {
+  async function atualizarUso() {
     try {
       const d = await api("/api/uso?dias=7");
-      const t = d.teto || {};
-      chip.textContent = usd(d.hoje.custo);
-      chip.className = `rec-chip ${t.nivel === "perto" || t.nivel === "estourou" ? t.nivel : ""}`.trim();
-      chip.title = t.aviso || `Gasto de hoje: ${usd(d.hoje.custo)} em ${d.hoje.pedidos} pedidos`;
+      const teto = d.teto || {};
+      const alerta = teto.nivel === "perto" || teto.nivel === "estourou";
+      const valor = $("#uso-valor");
+      valor.textContent = `${usd(d.hoje.custo)} hoje`;
+      valor.classList.toggle("is-alerta", alerta);
+      avisos.teto = alerta ? teto.aviso || "O gasto de hoje está perto do teto." : "";
+      pintarPonto();
     } catch (error) {
-      chip.textContent = "";
+      $("#uso-valor").textContent = "";
     }
   }
 
-  async function abrirUso() {
-    const body = abrir("Uso e custo");
-    body.append(h("p", "rec-muted", "Carregando…"));
-    let d;
-    try {
-      d = await api("/api/uso?dias=14");
-    } catch (error) {
-      body.replaceChildren(h("p", "rec-err", error.message));
-      return;
+  function tabela(titulos, linhas) {
+    const caixa = el("div", "lista tabela-casa");
+    const t = el("table");
+    const cab = el("tr");
+    for (const texto of titulos) {
+      const th = el("th", "", texto);
+      th.scope = "col";
+      cab.append(th);
     }
-    body.replaceChildren();
-    chip.textContent = usd(d.hoje.custo);
-    if (d.teto.aviso) body.append(h("div", `rec-alert ${d.teto.nivel}`, d.teto.aviso));
-
-    const cards = h("div", "rec-cards");
-    for (const [titulo, dados] of [
-      ["Hoje", d.hoje],
-      ["Últimos 7 dias", d.sete_dias],
-    ]) {
-      const c = h("div", "rec-card");
-      c.append(h("b", "", usd(dados.custo)), h("span", "", `${titulo} · ${dados.pedidos} pedidos · ${tempoH(dados.ms)}`));
-      cards.append(c);
+    const topo = el("thead");
+    topo.append(cab);
+    const corpo = el("tbody");
+    for (const linha of linhas) {
+      const tr = el("tr");
+      for (const celula of linha) {
+        const td = el("td");
+        td.append(celula);
+        tr.append(td);
+      }
+      corpo.append(tr);
     }
-    body.append(cards);
+    t.append(topo, corpo);
+    caixa.append(t);
+    return caixa;
+  }
 
-    body.append(h("h3", "", "Por IA"));
-    const tabela = h("table", "rec-t num");
-    const cab = h("tr");
-    for (const t of ["IA", "Hoje", "7 dias", "14 dias"]) cab.append(h("th", "", t));
-    tabela.append(cab);
-    const ias = [...new Set([...Object.keys(d.hoje.por_ia), ...Object.keys(d.sete_dias.por_ia), ...Object.keys(d.periodo.por_ia)])];
-    const celula = (dados, ia) => {
-      if (!dados) return "—";
-      if (ia === "codex" && !dados.custo) return `${dados.pedidos} pedidos · ${tempoH(dados.ms)}`;
-      return `${usd(dados.custo)} · ${dados.pedidos} pedidos`;
+  casas.uso = async (token) => {
+    const d = await api("/api/uso?dias=14");
+    if (!M.stillNav(token)) return;
+    const casa = casaNode("Uso e teto", "Custo estimado do que passou pela Mesa. A assinatura do Claude e do Codex é cobrada à parte.");
+    if (d.teto.aviso) casa.append(aviso(d.teto.aviso, d.teto.nivel === "estourou" ? "err" : ""));
+    const numeros = el("div", "numeros");
+    const numero = (forte, texto) => {
+      const n = el("div");
+      n.append(el("strong", "", forte), el("span", "", texto));
+      numeros.append(n);
     };
-    for (const ia of ias) {
-      const linha = h("tr");
-      linha.append(h("td", "", iaNome(ia)));
-      for (const dados of [d.hoje.por_ia[ia], d.sete_dias.por_ia[ia], d.periodo.por_ia[ia]]) linha.append(h("td", "n", celula(dados, ia)));
-      tabela.append(linha);
-    }
-    if (!ias.length) {
-      const linha = h("tr");
-      const td = h("td", "rec-muted", "Nenhum pedido registrado ainda.");
-      td.colSpan = 4;
-      linha.append(td);
-      tabela.append(linha);
-    }
-    body.append(tabela, h("p", "rec-muted", d.nota));
+    numero(usd(d.hoje.custo), `hoje, em ${pedidos(d.hoje.pedidos)}`);
+    numero(usd(d.sete_dias.custo), `nos últimos 7 dias, em ${pedidos(d.sete_dias.pedidos)}`);
+    if (d.teto.usd) numero(usd(d.teto.usd), "teto por dia");
+    casa.append(numeros);
 
-    body.append(h("h3", "", "Últimos 14 dias"));
-    const max = Math.max(0.0001, ...d.dias.map((x) => x.custo));
-    const barras = h("div", "rec-bars");
-    const rotulos = h("div", "rec-bar-lbl");
+    const max = Math.max(0.0001, ...d.dias.map((dia) => dia.custo));
+    const barras = el("div", "lista barras barras-dias");
+    barras.setAttribute("role", "img");
+    barras.setAttribute("aria-label", `Custo por dia nos últimos ${d.dias.length} dias. Hoje: ${usd(d.hoje.custo)}`);
     for (const dia of d.dias) {
-      const b = h("div", `rec-bar${dia.dia === d.hoje.dia ? " hoje" : ""}`);
-      b.title = `${dia.dia}: ${usd(dia.custo)} · ${dia.pedidos} pedidos`;
-      for (const [ia, dados] of Object.entries(dia.por_ia)) {
-        const seg = h("i", ia === "claude" || ia === "codex" ? ia : "outra");
-        seg.style.height = `${Math.round((dados.custo / max) * 100)}%`;
-        b.append(seg);
-      }
-      barras.append(b);
-      rotulos.append(h("span", "", dia.dia.slice(8)));
+      const hoje = dia.dia === d.hoje.dia;
+      const coluna = el("div", hoje ? "hoje" : "");
+      const barra = el("i");
+      barra.style.setProperty("--v", String(Math.round((dia.custo / max) * 100)));
+      coluna.title = [`${diaCurto(dia.dia)}: ${usd(dia.custo)} em ${pedidos(dia.pedidos)}`, ...Object.entries(dia.por_ia).map(([ia, dados]) => `${M.label(ia)}: ${usd(dados.custo)}`)].join("\n");
+      coluna.append(barra, el("b", "", Number(dia.custo).toFixed(2).replace(".", ",")), hoje ? "hoje" : diaCurto(dia.dia));
+      barras.append(coluna);
     }
-    body.append(barras, rotulos);
+    casa.append(barras);
 
-    body.append(h("h3", "", "Maiores gastos"));
-    if (!d.maiores.length) body.append(h("p", "rec-muted", "Nenhum gasto com custo informado no período."));
-    else {
-      const t2 = h("table", "rec-t");
-      const c2 = h("tr");
-      for (const t of ["Dia", "IA / modelo", "Custo", "Pedido"]) c2.append(h("th", "", t));
-      t2.append(c2);
+    casa.append(grupo("Por IA"));
+    const nomes = [...new Set([d.hoje, d.sete_dias, d.periodo].flatMap((parte) => Object.keys(parte.por_ia)))];
+    // O Codex não informa custo: mostra quantos pedidos e quanto tempo.
+    const celula = (dados) => (!dados ? "nada" : dados.custo ? `${usd(dados.custo)}, ${pedidos(dados.pedidos)}` : `${pedidos(dados.pedidos)}, ${tempoH(dados.ms)}`);
+    const comFig = (ia) => {
+      const nome = el("span", "com-fig");
+      nome.append(fig(ia), M.label(ia));
+      return nome;
+    };
+    if (nomes.length) casa.append(tabela(["IA", "Hoje", "7 dias", "14 dias"], nomes.map((ia) => [comFig(ia), celula(d.hoje.por_ia[ia]), celula(d.sete_dias.por_ia[ia]), celula(d.periodo.por_ia[ia])])));
+    else casa.append(el("p", "nota-casa", "Nenhum pedido registrado ainda."));
+    const projetos = Object.entries(d.periodo.por_projeto || {});
+    if (projetos.some(([id]) => id !== "0")) {
+      casa.append(grupo("Por projeto"), tabela(["Projeto", "Últimos " + d.periodo.dias + " dias"],
+        projetos.map(([id, dados]) => [id === "0" ? "Sem projeto" : window.nomeProjeto?.(id) || "Projeto " + id, celula(dados)])));
+    }
+    if (d.nota) casa.append(el("p", "nota-casa", d.nota));
+
+    const ias = M.estadoIAs() || {};
+    const limites = el("ul", "lista");
+    for (const ia of ["claude", "codex"].filter((id) => ias[id])) {
+      const limite = M.noLimite(ia);
+      const texto = !ias[ia].available ? "Não encontrado neste computador" : limite ? `No limite de uso.${limite.libera_em ? ` Volta ${M.quandoVolta(limite.libera_em)}` : ""}` : "Livre agora";
+      limites.append(linhaCasa(fig(ia, limite || !ias[ia].available ? "vazia" : ""), M.label(ia), texto));
+    }
+    if (limites.children.length) casa.append(grupo("Limite de cada IA"), limites);
+
+    if (d.maiores.length) {
+      casa.append(grupo("Pedidos que mais custaram"));
+      const lista = el("ul", "lista");
       for (const m of d.maiores.slice(0, 5)) {
-        const l = h("tr");
-        l.append(h("td", "", m.dia.slice(5)), h("td", "", m.model || iaNome(m.provider)), h("td", "n", usd4(m.custo)), h("td", "", m.prompt));
-        t2.append(l);
+        const custo = el("strong", "valor", M.dolar(m.custo));
+        lista.append(linhaCasa(fig(m.provider), String(m.prompt || "Sem texto").slice(0, 140), [`${diaCurto(m.dia)}, ${m.model ? M.modeloEsforco(m.model, "") : M.label(m.provider)}`], [custo]));
       }
-      body.append(t2);
+      casa.append(lista);
     }
 
-    body.append(h("h3", "", "Meu teto diário"));
-    const linha = h("div", "rec-row");
-    const campo = h("input");
+    casa.append(grupo("Meu teto por dia"));
+    const linha = el("form", "casa-busca teto");
+    const campo = el("input", "campo");
     campo.type = "number";
     campo.min = "0";
     campo.step = "0.5";
     campo.value = d.teto.usd || "";
-    campo.placeholder = "0 = sem teto";
-    campo.setAttribute("aria-label", "Teto diário em dólares");
-    const msg = h("span", "rec-muted", "Avisa a 80% e ao passar. Não bloqueia nada.");
-    linha.append(h("span", "", "US$"), campo, btn("Salvar teto", async () => {
+    campo.placeholder = "Sem teto";
+    campo.setAttribute("aria-label", "Teto por dia, em dólares");
+    const salvar = el("button", "b-cheio", "Salvar teto");
+    salvar.type = "submit";
+    linha.append(el("span", "", "US$"), campo, salvar, el("small", "", "Avisa ao chegar a 80% e ao passar. Não bloqueia nada. Zero desliga."));
+    linha.addEventListener("submit", async (event) => {
+      event.preventDefault();
       try {
         const r = await api("/api/uso/teto", { usd: campo.value || 0 });
-        msg.textContent = r.teto.usd ? `Teto salvo: ${usd(r.teto.usd)} por dia.` : "Teto desligado.";
-        atualizarChip();
+        toast(r.teto.usd ? `Teto salvo: ${usd(r.teto.usd)} por dia.` : "Teto desligado.", { bad: false });
+        atualizarUso();
       } catch (error) {
-        msg.textContent = error.message;
-        msg.className = "rec-err";
-      }
-    }, "main"), msg);
-    body.append(linha);
-  }
-
-  /* ---------- R2 · Modelos de pedido ---------- */
-
-  function setSel(sel, valor, aliasContem) {
-    if (!sel || valor === undefined || valor === null) return false;
-    const opts = [...sel.options];
-    let alvo = opts.find((o) => o.value === valor);
-    if (!alvo && aliasContem && valor) alvo = opts.find((o) => o.value.toLowerCase().includes(String(valor).toLowerCase()));
-    if (!alvo) return false;
-    sel.value = alvo.value;
-    sel.dispatchEvent(new Event("change", { bubbles: true }));
-    return true;
-  }
-
-  function aplicarModelo(modelo, texto) {
-    const prompt = $("#prompt");
-    const modo = $('.mode[data-mode="ask"]');
-    if (modo && !modo.classList.contains("is-on")) modo.click();
-    if (modelo.provider) setSel($("#provider"), modelo.provider);
-    if (modelo.model) {
-      // O app troca a lista de modelos ao mudar a IA: tenta de novo depois.
-      for (const espera of [0, 150, 600]) setTimeout(() => setSel($("#model"), modelo.model, true), espera);
-    }
-    if (modelo.effort) setSel($("#effort"), modelo.effort);
-    prompt.value = texto;
-    prompt.dispatchEvent(new Event("input", { bubbles: true }));
-    fechar();
-    prompt.focus();
-    const abre = texto.indexOf("{");
-    if (abre >= 0) {
-      const fim = texto.indexOf("}", abre);
-      if (fim > abre) prompt.setSelectionRange(abre, fim + 1);
-    }
-  }
-
-  async function abrirModelos() {
-    const body = abrir("Modelos de pedido");
-    await pintarModelos(body);
-  }
-
-  async function pintarModelos(body) {
-    body.replaceChildren(h("p", "rec-muted", "Carregando…"));
-    let lista;
-    try {
-      lista = (await api("/api/modelos-pedido")).modelos;
-    } catch (error) {
-      body.replaceChildren(h("p", "rec-err", error.message));
-      return;
-    }
-    body.replaceChildren();
-    const topo = h("div", "rec-row");
-    topo.append(
-      btn("+ Novo modelo", () => formModelo(body, {}), "main"),
-      btn("Salvar o pedido atual como modelo", () => formModelo(body, {
-        texto: $("#prompt").value,
-        provider: $("#provider").value,
-        model: $("#model").value,
-        effort: $("#effort").value,
-      })),
-    );
-    body.append(topo, h("p", "rec-muted", "Use {campos} no texto: ao usar o modelo você preenche cada um antes de ir para a caixa do pedido."));
-    for (const m of lista) {
-      const caixa = h("div", "rec-model");
-      const esq = h("div");
-      const titulo = h("h4", "", `${m.fixado ? "★ " : ""}${m.nome}`);
-      esq.append(titulo);
-      const tags = h("div");
-      if (m.provider) tags.append(h("span", "rec-tag", iaNome(m.provider)));
-      if (m.model) tags.append(h("span", "rec-tag", m.model));
-      if (m.effort) tags.append(h("span", "rec-tag", `esforço ${m.effort}`));
-      for (const c of m.campos) tags.append(h("span", "rec-tag", `{${c}}`));
-      esq.append(tags, h("pre", "", m.texto));
-      const acoes = h("div", "acts");
-      acoes.append(
-        btn("Usar", () => usarModelo(body, m), "main"),
-        btn("Editar", () => formModelo(body, m)),
-        btn("Apagar", async () => {
-          if (!confirm(`Apagar o modelo "${m.nome}"?`)) return;
-          try {
-            await api("/api/modelos-pedido/apagar", { id: m.id });
-            pintarModelos(body);
-          } catch (error) {
-            alert(error.message);
-          }
-        }),
-      );
-      caixa.append(esq, acoes);
-      body.append(caixa);
-    }
-  }
-
-  function usarModelo(body, m) {
-    if (!m.campos.length) return aplicarModelo(m, m.texto);
-    body.replaceChildren(h("h3", "", m.nome), h("p", "rec-muted", "Preencha os campos. O que ficar em branco continua {assim} no pedido."));
-    const grade = h("div", "rec-fields");
-    const entradas = {};
-    for (const nome of m.campos) {
-      const rotulo = h("label", "rec-f", nome);
-      const input = h("input");
-      input.type = "text";
-      entradas[nome] = input;
-      rotulo.append(input);
-      grade.append(rotulo);
-    }
-    body.append(grade);
-    const ir = () => {
-      let texto = m.texto;
-      for (const nome of m.campos) {
-        const v = entradas[nome].value.trim();
-        if (v) texto = texto.split(`{${nome}}`).join(v);
-      }
-      aplicarModelo(m, texto);
-    };
-    body.append(h("div", "rec-row"));
-    body.lastChild.append(btn("Preencher o pedido", ir, "main"), btn("Voltar", () => pintarModelos(body)));
-    const primeiro = Object.values(entradas)[0];
-    if (primeiro) primeiro.focus();
-    body.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" && event.target.tagName === "INPUT") {
-        event.preventDefault();
-        ir();
+        toast(error.message);
       }
     });
+    casa.append(linha);
+  };
+
+  function aviso(texto, classe = "") {
+    const node = el("div", `recado solto ${classe}`.trim());
+    const corpo = el("div");
+    corpo.append(el("span", "", texto));
+    node.append(svg(classe === "neutro" ? "ok" : "alerta"), corpo);
+    return node;
   }
 
-  function formModelo(body, m) {
-    body.replaceChildren(h("h3", "", m.id ? "Editar modelo" : "Novo modelo"));
-    const nome = h("input");
-    nome.type = "text";
+  /* ---------- R2 · receitas ---------- */
+
+  async function aplicar(receita, texto) {
+    if (!(await M.novoPedido({ foco: false }))) return;
+    if (receita.provider || receita.model || receita.effort) M.escolher(receita);
+    M.porTexto(texto);
+    const campo = $("#prompt");
+    const abre = campo.value.lastIndexOf(texto) + texto.indexOf("{");
+    const fim = campo.value.indexOf("}", abre);
+    if (texto.includes("{") && fim > abre) campo.setSelectionRange(abre, fim + 1);
+  }
+
+  /* Com {campos}, a pessoa preenche antes; sem campos, o texto vai direto para o pedido. */
+  M.usarReceita = (receita) => (receita.campos && receita.campos.length ? abrirCasa("modelos", { preencher: receita }) : aplicar(receita, receita.texto));
+
+  casas.modelos = async (token, { preencher = null, editar = null } = {}) => {
+    const lista = (await api("/api/modelos-pedido")).modelos || [];
+    if (!M.stillNav(token)) return;
+    const casa = casaNode("Receitas", "Pedidos prontos. Escolha um, complete o que falta e envie.", [
+      bTexto("salvar", "Salvar o pedido atual", () => {
+        const atual = M.pedidoAtual();
+        if (!atual.texto.trim()) return toast("O campo do pedido está vazio. Escreva o pedido e volte aqui para salvar.");
+        return abrirCasa("modelos", { editar: atual });
+      }, "b-linha"),
+      bTexto("mais", "Nova receita", () => abrirCasa("modelos", { editar: {} }), "b-cheio"),
+    ]);
+    if (preencher) casa.append(formCampos(preencher));
+    if (editar) casa.append(formReceita(editar));
+    casa.append(grupo("Suas receitas"));
+    const minhas = el("ul", "lista");
+    if (!lista.length) minhas.append(vazia("Nenhuma receita sua ainda. Use {campos} no texto para completar na hora, como {tema}."));
+    for (const r of lista) {
+      const nome = el("strong", "", r.nome);
+      if (r.fixado) nome.append(el("span", "etiqueta", "No início"));
+      const ajuste = [r.provider === "auto" ? "Automático" : r.provider ? M.label(r.provider) : "", M.modeloEsforco(r.model, r.effort)].filter(Boolean).join(", ");
+      const detalhe = [ajuste, r.campos.length ? `Campos: ${r.campos.join(", ")}` : ""].filter(Boolean).join(". ");
+      minhas.append(linhaCasa(null, nome, [detalhe, el("small", "texto", r.texto)], [
+        button("Usar", () => M.usarReceita(r), "b-linha usar"),
+        bIcone("editar", `Editar ${r.nome}`, () => abrirCasa("modelos", { editar: r })),
+        bIcone("lixo", `Apagar ${r.nome}`, async () => {
+          if (!(await confirmar({ titulo: `Apagar a receita ${r.nome}?`, texto: "Não dá para desfazer.", ok: "Apagar", perigo: true }))) return;
+          if (!(await M.postJson("/api/modelos-pedido/apagar", { id: r.id }))) return;
+          M.carregarReceitas();
+          abrirCasa("modelos");
+        }),
+      ]));
+    }
+    casa.append(minhas, grupo("Prontas da Mesa"));
+    const prontas = el("ul", "lista");
+    for (const r of M.prontas) prontas.append(linhaCasa(null, r.nome, r.desc, [button("Usar", () => M.usarReceita(r), "b-linha usar")]));
+    casa.append(prontas);
+    const primeiro = $(".form-casa input, .form-casa textarea", casa);
+    if (primeiro) primeiro.focus();
+  };
+
+  function formCampos(receita) {
+    const box = el("form", "form-casa");
+    const grade = el("div", "form-linha");
+    const entradas = receita.campos.map((nome) => {
+      const input = el("input");
+      grade.append(campoCasa(nome, input));
+      return [nome, input];
+    });
+    const acoes = el("div", "linha-botoes");
+    const ir = el("button", "b-cheio", "Pôr no pedido");
+    ir.type = "submit";
+    acoes.append(ir, button("Cancelar", () => abrirCasa("modelos"), "b-quieto"));
+    box.append(el("h3", "", receita.nome), el("p", "nota-casa", "O que ficar em branco continua entre chaves no pedido."), grade, acoes);
+    box.addEventListener("submit", (event) => {
+      event.preventDefault();
+      let texto = receita.texto;
+      for (const [nome, input] of entradas) if (input.value.trim()) texto = texto.split(`{${nome}}`).join(input.value.trim());
+      aplicar(receita, texto);
+    });
+    return box;
+  }
+
+  function formReceita(r) {
+    const box = el("form", "form-casa");
+    box.autocomplete = "off";
+    const nome = el("input");
     nome.maxLength = 80;
-    nome.value = m.nome || "";
-    const texto = h("textarea");
-    texto.value = m.texto || "";
+    nome.required = true;
+    nome.value = r.nome || "";
+    nome.placeholder = "Ex.: Roteiro no estilo do canal";
+    const texto = el("textarea");
+    texto.value = r.texto || "";
+    texto.required = true;
     texto.placeholder = "Ex.: Escreva 10 ganchos sobre {tema} para {público}.";
-    const prov = h("select");
-    for (const [v, t] of [["", "(não mudar)"], ["auto", "Automático"], ["claude", "Claude"], ["codex", "Codex"], ["cursor", "Cursor"]]) {
-      const o = h("option", "", t);
-      o.value = v;
-      prov.append(o);
-    }
-    prov.value = m.provider || "";
-    const lista = h("datalist");
-    lista.id = "rec-model-list";
-    for (const o of $$("#model option")) {
-      const op = h("option");
-      op.value = o.value;
-      lista.append(op);
-    }
-    const modelo = h("input");
-    modelo.type = "text";
-    modelo.setAttribute("list", "rec-model-list");
-    modelo.value = m.model || "";
-    const esf = h("select");
-    for (const [v, t] of [["", "(não mudar)"], ["low", "baixo"], ["medium", "médio"], ["high", "alto"], ["xhigh", "muito alto"], ["max", "máximo"], ["ultra", "ultra"]]) {
-      const o = h("option", "", t);
-      o.value = v;
-      esf.append(o);
-    }
-    esf.value = m.effort || "";
-    const fix = h("input");
-    fix.type = "checkbox";
-    fix.checked = !!m.fixado;
-    const campo = (rotulo, el) => {
-      const l = h("label", "rec-f", rotulo);
-      l.append(el);
-      return l;
+    const MANTER = ["", "Não mudar"];
+    const ia = opcoes(el("select"), [MANTER, ["auto", "Automático"], ["claude", "Claude"], ["codex", "Codex"], ["cursor", "Cursor"]], r.provider || "");
+    const modelo = el("select");
+    const pintarModelos = (valor = "") => {
+      modelo.replaceChildren();
+      const lista = ["claude", "codex"].includes(ia.value) ? [...M.modelSelect(ia.value, valor).options].map((o) => [o.value, o.textContent]) : valor ? [[valor, M.modeloEsforco(valor, "")]] : [];
+      opcoes(modelo, [MANTER, ...lista], valor);
     };
-    const grade = h("div", "rec-fields");
-    grade.append(campo("Nome", nome), campo("IA", prov), campo("Modelo", modelo), campo("Esforço", esf));
-    const fixLabel = h("label", "rec-row");
-    fixLabel.append(fix, h("span", "", "Fixar no topo"));
-    const erro = h("p", "rec-err", "");
-    body.append(grade, campo("Texto do pedido", texto), lista, fixLabel, erro);
-    const linha = h("div", "rec-row");
-    linha.append(
-      btn("Salvar", async () => {
-        try {
-          await api("/api/modelos-pedido/salvar", {
-            id: m.id || null,
-            nome: nome.value,
-            texto: texto.value,
-            provider: prov.value,
-            model: modelo.value,
-            effort: esf.value,
-            fixado: fix.checked,
-          });
-          pintarModelos(body);
-        } catch (error) {
-          erro.textContent = error.message;
-        }
-      }, "main"),
-      btn("Cancelar", () => pintarModelos(body)),
-    );
-    body.append(linha);
-    nome.focus();
+    pintarModelos(r.model || "");
+    ia.addEventListener("change", () => pintarModelos());
+    const esforco = opcoes(el("select"), [MANTER, ...[...M.effortSelect("").options].filter((o) => o.value).map((o) => [o.value, o.textContent])], r.effort || "");
+    const linha = el("div", "form-linha");
+    linha.append(campoCasa("IA", ia), campoCasa("Modelo", modelo), campoCasa("Esforço", esforco));
+    const fixar = el("label", "orq-check");
+    const fix = el("input");
+    fix.type = "checkbox";
+    fix.checked = Boolean(r.fixado);
+    fixar.append(fix, el("span", "", "Mostrar no início"));
+    const salvar = el("button", "b-cheio", "Salvar receita");
+    salvar.type = "submit";
+    const acoes = el("div", "linha-botoes");
+    acoes.append(salvar, button("Cancelar", () => abrirCasa("modelos"), "b-quieto"));
+    const erro = el("p", "err-texto");
+    erro.hidden = true;
+    erro.setAttribute("role", "alert");
+    const valores = () => ({ id: r.id || null, nome: nome.value, texto: texto.value, provider: ia.value, model: modelo.value, effort: esforco.value, fixado: fix.checked });
+    const inicial = JSON.stringify(valores());
+    M.proteger({ titulo: r.id ? "Descartar as mudanças nesta receita?" : "Descartar esta receita?", mudou: () => box.isConnected && JSON.stringify(valores()) !== inicial });
+    box.append(el("h3", "", r.id ? "Editar receita" : "Nova receita"), campoCasa("Nome", nome), campoCasa("Texto do pedido", texto), linha, fixar, erro, acoes);
+    box.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      salvar.disabled = true;
+      try {
+        await api("/api/modelos-pedido/salvar", valores());
+        M.proteger(null);
+        toast("Receita salva.", { bad: false });
+        M.carregarReceitas();
+        abrirCasa("modelos");
+      } catch (error) {
+        erro.textContent = error.message;
+        erro.hidden = false;
+        salvar.disabled = false;
+      }
+    });
+    return box;
   }
 
-  /* ---------- R7 · Galeria ---------- */
+  /* ---------- R7 · galeria ---------- */
 
-  async function abrirGaleria(filtro = {}) {
-    const body = abrir("Galeria");
-    const barra = h("div", "rec-row");
-    const tipo = h("select");
-    for (const [v, t] of [["", "Tudo"], ["imagem", "Imagens"], ["video", "Vídeos"], ["audio", "Áudios"]]) {
-      const o = h("option", "", t);
-      o.value = v;
-      tipo.append(o);
-    }
-    const de = h("input");
-    de.type = "date";
-    de.setAttribute("aria-label", "De");
-    const ate = h("input");
-    ate.type = "date";
-    ate.setAttribute("aria-label", "Até");
-    const q = h("input");
+  casas.galeria = (token) => {
+    const casa = casaNode("Galeria", "Tudo o que as IAs criaram, do mais novo para o mais antigo.");
+    const linha = el("form", "casa-busca filtros");
+    const tipo = opcoes(el("select"), [["", "Tudo"], ["imagem", "Imagens"], ["video", "Vídeos"], ["audio", "Áudios"]]);
+    const data = () => {
+      const input = el("input");
+      input.type = "date";
+      return input;
+    };
+    const de = data();
+    const ate = data();
+    const q = el("input");
     q.type = "search";
-    q.placeholder = "Buscar no pedido…";
-    const grade = h("div", "rec-grid");
-    const resumo = h("p", "rec-muted", "");
+    q.placeholder = "Palavra do pedido";
+    linha.append(campoCasa("Tipo", tipo), campoCasa("De", de), campoCasa("Até", ate), campoCasa("Buscar", q));
+    const resumo = el("p", "nota-casa");
+    const grade = el("div", "galeria");
+    let seq = 0;
+    let timer = null;
     async function carregar() {
-      grade.replaceChildren();
-      resumo.textContent = "Carregando…";
+      const minha = (seq += 1);
       const params = new URLSearchParams();
-      if (tipo.value) params.set("tipo", tipo.value);
-      if (de.value) params.set("de", de.value);
-      if (ate.value) params.set("ate", ate.value);
-      if (q.value.trim()) params.set("q", q.value.trim());
+      for (const [chave, valor] of [["tipo", tipo.value], ["de", de.value], ["ate", ate.value], ["q", q.value.trim()]]) if (valor) params.set(chave, valor);
       let d;
       try {
         d = await api(`/api/galeria?${params}`);
       } catch (error) {
-        resumo.textContent = error.message;
+        if (minha === seq) resumo.textContent = error.message;
         return;
       }
-      resumo.textContent = d.total ? `${d.total} arquivos${d.total > d.itens.length ? ` (mostrando ${d.itens.length})` : ""}.` : "Nada por aqui ainda.";
-      for (const item of d.itens) grade.append(tile(item));
+      if (minha !== seq || !M.stillNav(token)) return;
+      const filtrou = [...params].length > 0;
+      resumo.textContent = d.total ? `${arquivos(d.total)}${d.total > d.itens.length ? `, mostrando ${d.itens.length}` : ""}.` : filtrou ? "Nada com esses filtros." : "Nada por aqui ainda. As imagens, os vídeos e os áudios que as IAs criarem aparecem aqui.";
+      grade.replaceChildren(...d.itens.map(foto));
     }
-    barra.append(h("span", "rec-muted", "Tipo"), tipo, h("span", "rec-muted", "de"), de, h("span", "rec-muted", "até"), ate, q, btn("Filtrar", carregar, "main"));
-    q.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") carregar();
+    linha.addEventListener("submit", (event) => {
+      event.preventDefault();
+      carregar();
     });
-    tipo.addEventListener("change", carregar);
-    body.append(barra, resumo, grade);
-    if (filtro.tipo) tipo.value = filtro.tipo;
-    carregar();
-  }
+    for (const campo of [tipo, de, ate]) campo.addEventListener("change", carregar);
+    q.addEventListener("input", () => {
+      clearTimeout(timer);
+      timer = setTimeout(carregar, 300);
+    });
+    casa.append(linha, resumo, grade);
+    return carregar();
+  };
 
   function midiaEl(item, grande) {
     if (item.tipo === "imagem") {
-      const img = h("img");
+      const img = el("img");
       img.src = item.url;
-      img.alt = item.nome;
+      img.alt = grande ? item.nome : "";
       img.loading = "lazy";
       return img;
     }
+    const media = el(item.tipo === "video" ? "video" : "audio");
+    media.preload = "metadata";
+    media.src = item.url + (item.tipo === "video" && !grande ? "#t=0.1" : "");
+    media.controls = grande;
     if (item.tipo === "video") {
-      const v = h("video");
-      v.src = item.url + (grande ? "" : "#t=0.1");
-      v.preload = "metadata";
-      v.muted = !grande;
-      v.playsInline = true;
-      if (grande) v.controls = true;
-      return v;
+      media.playsInline = true;
+      media.muted = !grande;
     }
-    const a = h("audio");
-    a.src = item.url;
-    a.controls = true;
-    a.preload = "metadata";
-    return a;
+    return media;
   }
 
-  function tile(item) {
-    const t = h("button", `rec-tile${item.existe ? "" : " lost"}`);
-    t.type = "button";
-    t.title = item.prompt || item.nome;
-    if (!item.existe) {
-      t.append(h("div", "ico", "arquivo perdido"));
-    } else if (item.tipo === "audio") {
-      t.append(h("div", "ico", "♪"));
-    } else {
-      t.append(midiaEl(item, false));
-    }
-    t.append(h("small", "", `${item.dia} · ${item.nome}`));
-    if (item.existe) t.addEventListener("click", () => lightbox(item));
-    return t;
+  function foto(item) {
+    const b = button("", () => ampliar(item), `foto${item.existe ? "" : " perdida"}`);
+    b.title = item.prompt || item.nome;
+    b.disabled = !item.existe;
+    const quadro = el("span", "foto-quadro");
+    if (!item.existe) quadro.append(svg("arquivo"), el("span", "", "Arquivo não encontrado"));
+    else if (item.tipo === "audio") quadro.append(svg("audio"));
+    else quadro.append(midiaEl(item, false));
+    b.append(quadro, el("strong", "", item.nome), el("small", "", diaCurto(item.dia)));
+    return b;
   }
 
-  function lightbox(item) {
-    const antes = overlay;
-    const fundo = h("div", "rec-overlay");
-    fundo.style.zIndex = "60";
-    const panel = h("div", "rec-panel");
-    const head = h("div", "rec-head");
-    head.append(h("h2", "", item.nome));
-    const x = h("button", "rec-x", "×");
-    x.type = "button";
-    x.setAttribute("aria-label", "Fechar");
-    const sair = () => fundo.remove();
-    x.addEventListener("click", sair);
-    head.append(x);
-    const corpo = h("div", "rec-body rec-light");
-    corpo.append(midiaEl(item, true));
-    corpo.append(h("p", "", item.prompt ? `Pedido: ${item.prompt}` : "Sem pedido ligado (arquivo da pasta geradas)."));
-    corpo.append(h("p", "rec-muted", `${item.provider ? iaNome(item.provider) + " · " : ""}${item.dia} · ${bytesH(item.bytes)}${item.run_id ? ` · operação #${item.run_id} no histórico` : ""}`));
-    corpo.append(h("p", "rec-muted", item.path));
-    const acoes = h("div", "rec-row");
-    acoes.append(
-      btn("Abrir pasta", () => api("/api/galeria/abrir", { path: item.path }).catch((e) => alert(e.message)), "main"),
-      btn("Copiar caminho", () => copiar(item.path)),
-    );
-    corpo.append(acoes);
-    panel.append(head, corpo);
-    fundo.append(panel);
-    fundo.addEventListener("mousedown", (event) => {
-      if (event.target === fundo) sair();
-    });
-    fundo.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") {
-        event.stopPropagation();
-        sair();
-      }
-    });
-    document.body.append(fundo);
-    void antes;
+  const copiarCaminho = async (caminho) => {
+    await M.copyText(caminho);
+    toast("Caminho copiado.", { bad: false });
+  };
+
+  function ampliar(item) {
+    M.janela(item.nome, () => {
+      const palco = el("div", "att-stage");
+      palco.append(midiaEl(item, true));
+      const acoes = el("div", "dlg-acoes");
+      acoes.append(bTexto("copiar", "Copiar caminho", () => copiarCaminho(item.path), "b-quieto"), bTexto("pasta", "Abrir pasta", () => M.postJson("/api/galeria/abrir", { path: item.path }), "b-cheio"));
+      const detalhes = [item.provider ? M.label(item.provider) : "", diaCurto(item.dia), bytesH(item.bytes)].filter(Boolean).join(", ");
+      return [palco, el("p", "", item.prompt ? `Pedido: ${item.prompt}` : "Este arquivo não está ligado a um pedido do histórico."), el("p", "suave", detalhes), el("p", "suave", item.path), acoes];
+    }, { classe: "larga" });
   }
 
-  async function copiar(texto) {
-    try {
-      await navigator.clipboard.writeText(texto);
-    } catch (error) {
-      const area = h("textarea");
-      area.value = texto;
-      document.body.append(area);
-      area.select();
-      try {
-        document.execCommand("copy");
-      } catch (e) {
-        /* sem cópia */
-      }
-      area.remove();
-    }
-  }
-
-  /* ---------- R11 · Limpar e backup ---------- */
-
-  const pontoLimpar = h("span", "rec-dot hidden");
-  botoes.limpar.append(pontoLimpar);
+  /* ---------- R11 · limpeza e backup ---------- */
 
   async function checarManutencao() {
     try {
-      const s = await api("/api/manutencao");
-      pontoLimpar.classList.toggle("hidden", !s.aviso);
-      botoes.limpar.title = s.aviso || "Backup e limpeza de arquivos antigos";
+      avisos.limpeza = (await api("/api/manutencao")).aviso || "";
+      pintarPonto();
     } catch (error) {
       /* sem aviso */
     }
   }
 
-  async function abrirLimpar() {
-    const body = abrir("Backup e limpeza");
-    await pintarLimpar(body);
-  }
+  const PASTAS = { geradas: ["galeria", "Imagens geradas"], clips: ["video", "Anexos enviados"] };
 
-  async function pintarLimpar(body, aviso) {
-    body.replaceChildren(h("p", "rec-muted", "Carregando…"));
-    let s;
-    try {
-      s = await api("/api/manutencao");
-    } catch (error) {
-      body.replaceChildren(h("p", "rec-err", error.message));
-      return;
-    }
-    body.replaceChildren();
-    if (aviso) body.append(h("div", "rec-alert ok", aviso));
-    if (s.aviso) body.append(h("div", "rec-alert", s.aviso));
-
-    body.append(h("h3", "", "Backup do histórico"));
+  casas.limpar = async (token) => {
+    const s = await api("/api/manutencao");
+    if (!M.stillNav(token)) return;
+    const casa = casaNode("Limpeza e backup", "Libere espaço sem perder conversas. Nada é apagado sem você confirmar.");
+    if (s.aviso) casa.append(aviso(s.aviso));
     const ultimo = s.ultimo_backup;
-    body.append(h("p", "", ultimo ? `Último: ${ultimo.nome} (${bytesH(ultimo.bytes)}, ${ultimo.em.replace("T", " ")}). Guardo os ${s.manter} mais novos, um por dia.` : "Ainda não há backup."));
-    const b1 = h("div", "rec-row");
-    b1.append(btn("Fazer backup agora", async () => {
+    const fazer = button("Fazer backup agora", async () => {
+      fazer.disabled = true;
       try {
         const r = await api("/api/manutencao/backup", {});
-        pintarLimpar(body, r.feito ? `Backup feito: ${r.arquivo}` : r.motivo);
+        toast(r.feito ? "Backup feito." : r.motivo, { bad: false });
+        abrirCasa("limpar");
       } catch (error) {
-        pintarLimpar(body, error.message);
+        toast(error.message);
+        fazer.disabled = false;
       }
-    }));
-    body.append(b1);
+    }, "b-linha");
+    const backup = el("ul", "lista");
+    backup.append(linhaCasa(svg(ultimo ? "ok" : "alerta"), ultimo ? `Último backup: ${M.localWhen(ultimo.em)}` : "Ainda não há backup", [ultimo ? `${bytesH(ultimo.bytes)}, ${ultimo.nome}` : "", `A Mesa guarda os ${s.manter} mais novos, um por dia.`], [fazer]));
+    casa.append(grupo("Backup das conversas"), backup);
 
-    body.append(h("h3", "", "Arquivos antigos"));
-    const dias = h("input");
+    const total = s.limpeza;
+    casa.append(grupo("Arquivos antigos"));
+    const linha = el("form", "casa-busca teto");
+    const dias = el("input", "campo");
     dias.type = "number";
     dias.min = "1";
     dias.max = "3650";
     dias.value = s.dias;
     dias.setAttribute("aria-label", "Dias");
-    const linhaDias = h("div", "rec-row");
-    linhaDias.append(h("span", "", "Mais velhos que"), dias, h("span", "", "dias"), btn("Conferir", async () => {
-      try {
-        await api("/api/manutencao/dias", { dias: dias.value });
-        pintarLimpar(body);
-      } catch (error) {
-        pintarLimpar(body, error.message);
-      }
-    }));
-    body.append(linhaDias);
-
-    const t = h("table", "rec-t num");
-    const cab = h("tr");
-    for (const c of ["Pasta", "Arquivos", "Total", "Velhos", "Tamanho dos velhos"]) cab.append(h("th", "", c));
-    t.append(cab);
-    const nomes = { geradas: "Imagens geradas", clips: "Clipes enviados" };
-    for (const [k, p] of Object.entries(s.limpeza.pastas)) {
-      const l = h("tr");
-      l.append(h("td", "", nomes[k] || k), h("td", "n", String(p.arquivos)), h("td", "n", bytesH(p.bytes)), h("td", "n", String(p.velhos)), h("td", "n", bytesH(p.velhos_bytes)));
-      t.append(l);
+    const conferir = el("button", "b-linha", "Conferir");
+    conferir.type = "submit";
+    linha.append(el("span", "", "Com mais de"), dias, el("span", "", "dias"), conferir);
+    linha.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (await M.postJson("/api/manutencao/dias", { dias: dias.value })) abrirCasa("limpar");
+    });
+    const lista = el("ul", "lista");
+    for (const [chave, p] of Object.entries(total.pastas)) {
+      const [icone, nome] = PASTAS[chave] || ["pasta", chave];
+      lista.append(linhaCasa(svg(icone), nome, [p.velhos ? `${arquivos(p.velhos)} com mais de ${s.dias} dias, ${bytesH(p.velhos_bytes)}` : `Nada com mais de ${s.dias} dias`, `${arquivos(p.arquivos)} no total, ${bytesH(p.bytes)}`]));
     }
-    body.append(t);
-    body.append(h("p", "rec-muted", "Nada é apagado sozinho. Imagens apagadas deixam de aparecer nos fios antigos do histórico."));
-
-    const total = s.limpeza;
-    const acao = h("div", "rec-row");
-    const limpar = btn(total.total_arquivos ? `Limpar ${bytesH(total.total_bytes)} (${total.total_arquivos} arquivos)` : "Nada para limpar", () => confirmarLimpeza(body, s), "danger");
+    const limpar = bTexto("lixo", total.total_arquivos ? `Conferir e limpar ${bytesH(total.total_bytes)}` : "Nada para limpar", () => confirmarLimpeza(s), "b-linha b-perigo");
     limpar.disabled = !total.total_arquivos;
-    acao.append(limpar);
-    body.append(acao);
-  }
+    const acoes = el("div", "linha-botoes limpar-acoes");
+    acoes.append(limpar);
+    casa.append(linha, lista, acoes, el("p", "nota-casa", "Imagens apagadas deixam de aparecer nas conversas antigas."));
+  };
 
-  function confirmarLimpeza(body, s) {
+  async function confirmarLimpeza(s) {
     const total = s.limpeza;
-    body.replaceChildren(h("h3", "", "Confirmar limpeza"));
-    body.append(h("div", "rec-alert estourou", `Vou apagar ${total.total_arquivos} arquivos com mais de ${s.dias} dias, liberando ${bytesH(total.total_bytes)}. Isso não pode ser desfeito.`));
-    for (const [k, p] of Object.entries(total.pastas)) {
-      if (!p.velhos) continue;
-      body.append(h("h3", "", `${k} · ${p.velhos} arquivos · ${bytesH(p.velhos_bytes)}`));
-      body.append(h("p", "rec-muted", p.amostra.slice(0, 8).map((a) => `${a.em} ${a.nome} (${bytesH(a.bytes)})`).join("\n")));
-      body.lastChild.style.whiteSpace = "pre-wrap";
-      if (p.velhos > 8) body.append(h("p", "rec-muted", `…e mais ${p.velhos - 8}.`));
+    const amostra = Object.entries(total.pastas)
+      .filter(([, p]) => p.velhos)
+      .map(([chave, p]) => {
+        const nomes = p.amostra.slice(0, 8).map((a) => `${a.em}  ${a.nome}  (${bytesH(a.bytes)})`);
+        if (p.velhos > nomes.length) nomes.push(`e mais ${p.velhos - nomes.length}`);
+        return `${(PASTAS[chave] || ["", chave])[1]}: ${arquivos(p.velhos)}, ${bytesH(p.velhos_bytes)}\n${nomes.join("\n")}`;
+      })
+      .join("\n\n");
+    const sim = await confirmar({ titulo: `Apagar ${arquivos(total.total_arquivos)}?`, texto: `São arquivos com mais de ${s.dias} dias. Isso libera ${bytesH(total.total_bytes)} e não dá para desfazer.`, codigo: amostra, ok: `Apagar ${bytesH(total.total_bytes)}`, perigo: true });
+    if (!sim) return;
+    try {
+      const r = await api("/api/manutencao/limpar", { dias: s.dias, confirmar: true, esperado_bytes: total.total_bytes, esperado_arquivos: total.total_arquivos });
+      toast(`${arquivos(r.apagados)} ${r.apagados === 1 ? "apagado" : "apagados"}, ${r.liberados_humano} livres.${r.erros.length ? ` Alguns não puderam ser apagados: ${r.erros.join("; ")}` : ""}`, { bad: r.erros.length > 0 });
+    } catch (error) {
+      toast(error.message);
     }
-    const l = h("div", "rec-row");
-    l.append(
-      btn(`Sim, apagar ${bytesH(total.total_bytes)}`, async () => {
-        try {
-          const r = await api("/api/manutencao/limpar", {
-            dias: s.dias,
-            confirmar: true,
-            esperado_bytes: total.total_bytes,
-            esperado_arquivos: total.total_arquivos,
-          });
-          await pintarLimpar(body, `Pronto: ${r.apagados} arquivos apagados, ${r.liberados_humano} liberados.${r.erros.length ? " Alguns falharam: " + r.erros.join("; ") : ""}`);
-          checarManutencao();
-        } catch (error) {
-          await pintarLimpar(body, error.message);
-        }
-      }, "danger"),
-      btn("Cancelar", () => pintarLimpar(body)),
-    );
-    body.append(l);
+    checarManutencao();
+    abrirCasa("limpar");
   }
 
-  /* ---------- R3 · Player de vídeo e áudio nos cards ---------- */
+  /* ---------- R3 · vídeo e áudio citados nas respostas ---------- */
 
   const EXT_MIDIA = "mp4|m4v|mov|webm|mp3|wav|m4a|ogg|flac";
-  const PATH_SOLTO = new RegExp(`[A-Za-z]:[\\\\/][^\\s"'<>|*?\`]+\\.(?:${EXT_MIDIA})`, "gi");
-  const PATH_CODE = new RegExp(`^[A-Za-z]:[\\\\/].+\\.(?:${EXT_MIDIA})$`, "i");
+  // O primeiro aceita espaço no caminho; o segundo para no espaço. O servidor confirma qual existe.
+  const PATH_ESPACO = new RegExp(`[A-Za-z]:[\\\\/][^:"<>|*?\`\\n\\r]*?\\.(?:${EXT_MIDIA})(?![\\w.])`, "gi");
+  const PATH_SOLTO = new RegExp(`[A-Za-z]:[\\\\/][^\\s:"<>|*?\`]+\\.(?:${EXT_MIDIA})(?![\\w])`, "gi");
   const GRANDE = 200 * 1024 * 1024;
   const vistosPorCard = new WeakMap();
 
-  function caminhosDoCard(md) {
+  function caminhosDe(md) {
     const achados = [];
-    for (const code of $$("code", md)) {
-      if (code.closest("pre")) continue;
-      const t = code.textContent.trim();
-      if (PATH_CODE.test(t)) achados.push(t);
-    }
+    for (const code of $$("code", md)) if (!code.closest("pre")) achados.push(...(code.textContent.trim().match(PATH_ESPACO) || []));
     const walker = document.createTreeWalker(md, NodeFilter.SHOW_TEXT, {
       acceptNode: (n) => (n.parentElement && n.parentElement.closest("pre, code") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
     });
-    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-      for (const m of n.nodeValue.matchAll(PATH_SOLTO)) achados.push(m[0].replace(/[.,;:)]+$/, ""));
-    }
-    return [...new Set(achados)];
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) achados.push(...(n.nodeValue.match(PATH_ESPACO) || []), ...(n.nodeValue.match(PATH_SOLTO) || []));
+    return [...new Set(achados)].slice(0, 20);
   }
 
-  function ehVideo(caminho) {
-    return /\.(mp4|m4v|mov|webm)$/i.test(caminho);
-  }
+  const ehVideo = (caminho) => /\.(mp4|m4v|mov|webm)$/i.test(caminho);
 
   function blocoMidia(caminho, bytes) {
-    const caixa = h("div", "rec-midia");
-    caixa.dataset.recPath = caminho;
-    caixa.append(h("div", "nome", `${ehVideo(caminho) ? "Vídeo" : "Áudio"}: ${caminho}`));
-    const url = `/api/midia?path=${encodeURIComponent(caminho)}`;
-    const acoes = h("div", "acts");
-    caixa.append(acoes);
+    const caixa = el("div", "rec-midia");
+    const nome = el("p", "nome", caminho.split(/[\\/]/).pop());
+    nome.title = caminho;
+    const acoes = el("div", "acts");
+    caixa.append(nome, acoes);
     let alvo = null;
     const montar = () => {
-      alvo = h(ehVideo(caminho) ? "video" : "audio");
+      alvo = el(ehVideo(caminho) ? "video" : "audio");
       alvo.controls = true;
       alvo.preload = "metadata";
-      if (ehVideo(caminho)) {
-        alvo.playsInline = true;
-        alvo.addEventListener("loadedmetadata", () => {
-          if (alvo.videoHeight > alvo.videoWidth) caixa.classList.add("vertical");
-        });
-      }
-      alvo.src = url;
+      alvo.setAttribute("aria-label", nome.textContent);
+      if (ehVideo(caminho)) alvo.playsInline = true;
+      alvo.src = `/api/midia?path=${encodeURIComponent(caminho)}`;
       caixa.insertBefore(alvo, acoes);
+      if (!ehVideo(caminho)) return;
+      acoes.append(button("Tela cheia", () => alvo.requestFullscreen && alvo.requestFullscreen().catch(() => {}), "b-quieto"));
     };
     if (bytes > GRANDE) {
-      const carregar = btn(`Carregar prévia (${bytesH(bytes)})`, () => {
+      const carregar = button(`Carregar prévia (${bytesH(bytes)})`, () => {
         carregar.remove();
         montar();
-      });
+      }, "b-linha");
       acoes.append(carregar);
-    } else {
-      montar();
     }
-    acoes.append(
-      btn("Abrir pasta", () => api("/api/galeria/abrir", { path: caminho }).catch((e) => alert(e.message))),
-      btn("Copiar caminho", () => copiar(caminho)),
-    );
-    if (ehVideo(caminho)) {
-      acoes.append(btn("Tela cheia", () => {
-        if (alvo && alvo.requestFullscreen) alvo.requestFullscreen().catch(() => {});
-      }));
-    }
+    acoes.append(bTexto("pasta", "Abrir pasta", () => M.postJson("/api/galeria/abrir", { path: caminho })), bTexto("copiar", "Copiar caminho", () => copiarCaminho(caminho)));
+    if (bytes <= GRANDE) montar();
     return caixa;
   }
 
   async function varrerCards() {
-    for (const md of $$("#results .card .md")) {
-      const card = md.closest(".card");
-      let vistos = vistosPorCard.get(card);
-      if (!vistos) {
-        vistos = new Set();
-        vistosPorCard.set(card, vistos);
-      }
-      for (const caminho of caminhosDoCard(md)) {
+    for (const md of $$("#results .card:not(.pending) .md")) {
+      const papel = md.closest(".papel");
+      const vistos = vistosPorCard.get(papel) || new Set();
+      vistosPorCard.set(papel, vistos);
+      for (const caminho of caminhosDe(md)) {
         const chave = caminho.toLowerCase();
         if (vistos.has(chave)) continue;
         vistos.add(chave);
         try {
           const info = await api(`/api/midia?info=1&path=${encodeURIComponent(caminho)}`);
-          if (info.existe && card.isConnected) card.append(blocoMidia(caminho, info.bytes));
+          if (info.existe && papel.isConnected) papel.insertBefore(blocoMidia(caminho, info.bytes), $(":scope > .card-acoes, :scope > .card-botoes", papel));
         } catch (error) {
           /* sem prévia */
         }
@@ -814,41 +596,34 @@
   }
 
   let varrerTimer = null;
-  function agendarVarredura() {
+  new MutationObserver((mudancas) => {
+    if (mudancas.every((m) => m.target.closest && m.target.closest(".rec-midia"))) return;
     clearTimeout(varrerTimer);
     varrerTimer = setTimeout(varrerCards, 350);
-  }
+  }).observe($("#results"), { childList: true, subtree: true });
 
-  const resultados = $("#results");
-  if (resultados) {
-    new MutationObserver((mutations) => {
-      if (mutations.every((m) => [...m.addedNodes].every((n) => n.nodeType === 1 && n.closest && n.closest(".rec-midia")))) return;
-      agendarVarredura();
-    }).observe(resultados, { childList: true, subtree: true });
-    agendarVarredura();
-  }
-
-  /* ---------- R4 · Aviso ao terminar ---------- */
+  /* ---------- R4 · aviso ao terminar ---------- */
 
   const MIN_MS = 30000;
   const tituloOriginal = document.title;
+  const botaoSom = $("#som-btn");
+  const conhecidos = new Map();
   let som = store.get("rec_som", true);
   let piscaTimer = null;
-  const conhecidos = new Map();
   let primeira = true;
   let audioCtx = null;
 
-  function pintarSom() {
-    botaoSom.textContent = som ? "Aviso: som" : "Aviso: mudo";
-    botaoSom.title = "Som e notificação quando um trabalho longo (mais de 30 s) terminar";
-  }
-  function alternarSom() {
+  botaoSom.title = "Toca um som e avisa no Windows quando um trabalho de mais de 30 segundos terminar";
+  const pintarSom = () => botaoSom.setAttribute("aria-checked", String(Boolean(som)));
+  pintarSom();
+  botaoSom.addEventListener("click", () => {
     som = !som;
     store.set("rec_som", som);
     pintarSom();
-    if (som) beep();
-  }
-  pintarSom();
+    if (!som) return;
+    pedirNotificacao();
+    beep();
+  });
 
   function beep() {
     if (!som) return;
@@ -882,17 +657,19 @@
       /* sem notificação */
     }
   }
-  document.addEventListener("click", (event) => {
-    if (event.target.closest && event.target.closest("#send")) pedirNotificacao();
-  }, true);
+  $("#send").addEventListener("click", pedirNotificacao);
 
   function pararPisca() {
-    if (piscaTimer) clearInterval(piscaTimer);
+    clearInterval(piscaTimer);
     piscaTimer = null;
     document.title = tituloOriginal;
   }
   function piscar(texto) {
     pararPisca();
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      document.title = texto;
+      return;
+    }
     let ligado = false;
     piscaTimer = setInterval(() => {
       ligado = !ligado;
@@ -900,65 +677,54 @@
     }, 900);
   }
   window.addEventListener("focus", pararPisca);
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) pararPisca();
-  });
-
-  const NOME_TRABALHO = { ask: "Pedido", council: "Juntas", conversa: "Conversa", chain: "Depois", equipe: "Equipe", orquestrar: "Equipe", continuar: "Continuação", seguir: "Continuação" };
+  document.addEventListener("visibilitychange", () => !document.hidden && pararPisca());
 
   function avisarFim(job) {
+    atualizarUso();
+    checarManutencao();
     if (job.status === "cancelled") return;
-    const limite = (job.outputs || []).some((o) => o && o.limite);
-    const erro = job.status === "error" || job.status === "failed" || !!job.error;
-    const nome = NOME_TRABALHO[job.kind] || "Trabalho";
-    const arquivos = (job.outputs || []).reduce((n, o) => n + (((o.inventario || {}).arquivos || []).length + ((o.inventario || {}).imagens || []).length), 0);
-    let titulo = "✅ Pronto — Mesa";
-    let corpo = `${nome} terminou em ${tempoH(job.elapsed_ms)}${arquivos ? ` · ${arquivos} arquivos` : ""}.`;
-    if (limite) {
-      titulo = "⚠ Limite — Mesa";
-      corpo = `${nome} bateu no limite de uso.`;
-    } else if (erro) {
-      titulo = "⚠ Erro — Mesa";
-      corpo = `${nome} terminou com erro.`;
+    const saidas = job.outputs || [];
+    const feitos = saidas.reduce((n, o) => n + ((o.inventario || {}).arquivos || []).length + ((o.inventario || {}).imagens || []).length, 0);
+    let titulo = "Pronto: Mesa";
+    let corpo = `A resposta chegou em ${tempoH(job.elapsed_ms)}${feitos ? `, com ${arquivos(feitos)}` : ""}.`;
+    if (saidas.some((o) => o && o.limite)) {
+      titulo = "Limite: Mesa";
+      corpo = "Uma IA chegou ao limite de uso.";
+    } else if (job.status === "error" || job.error) {
+      titulo = "Erro: Mesa";
+      corpo = "O trabalho parou com erro.";
     }
     beep();
-    if (document.hidden || !document.hasFocus()) {
-      piscar(titulo);
-      if ("Notification" in window && Notification.permission === "granted") {
-        try {
-          const n = new Notification(titulo, { body: corpo, tag: `mesa-${job.id}` });
-          n.onclick = () => {
-            window.focus();
-            n.close();
-          };
-        } catch (error) {
-          /* notificação indisponível */
-        }
-      }
+    if (!document.hidden && document.hasFocus()) return;
+    piscar(titulo);
+    if (!som || !("Notification" in window) || Notification.permission !== "granted") return;
+    try {
+      const n = new Notification(titulo, { body: corpo, tag: `mesa-${job.id}` });
+      n.onclick = () => {
+        window.focus();
+        n.close();
+      };
+    } catch (error) {
+      /* notificação indisponível */
     }
-    atualizarChip();
-    checarManutencao();
   }
 
   async function vigiarJobs() {
     try {
-      const jobs = (await api("/api/jobs")).jobs || [];
-      for (const job of jobs) {
+      for (const job of (await api("/api/jobs")).jobs || []) {
         const antes = conhecidos.get(job.id);
         conhecidos.set(job.id, job.ended);
-        if (primeira) continue;
-        const terminouAgora = job.ended && (antes === false || antes === undefined);
-        if (terminouAgora && job.elapsed_ms >= MIN_MS) avisarFim(job);
+        if (!primeira && job.ended && !antes && job.elapsed_ms >= MIN_MS) avisarFim(job);
       }
     } catch (error) {
-      /* Mesa fora do ar: tenta no próximo ciclo */
+      if (error.status === 401) return; // a Mesa reiniciou: esta janela não acompanha mais nada
     }
     primeira = false;
+    setTimeout(vigiarJobs, 4000);
   }
 
   vigiarJobs();
-  setInterval(vigiarJobs, 4000);
-  atualizarChip();
-  setInterval(atualizarChip, 60000);
+  atualizarUso();
+  setInterval(() => !document.hidden && !$(".sessao-banner") && atualizarUso(), 60000);
   checarManutencao();
 })();
